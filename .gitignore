@@ -1,0 +1,16 @@
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+iwbms-worker/.env
+iwbms-worker/.env.*
+!iwbms-worker/.env.example
+__pycache__
+*.pyc
+*.pyo
+.DS_Store
+.idea
+.vscode
