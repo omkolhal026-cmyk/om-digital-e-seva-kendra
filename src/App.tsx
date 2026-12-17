@@ -237,7 +237,7 @@ export default function App() {
       const res = await fetch('/api/staff-attendance/today-status', { headers });
       if (res.ok) {
         const data = await res.json();
-        if (!data.isCompleted && !data.isSunday && !data.isOfficeHoliday && (data.totalActiveStaff ?? 0) > 0) {
+        if (!data.isCompleted && !data.isOfficeHoliday && (data.totalActiveStaff ?? 0) > 0) {
           setActiveTab('daily-staff-attendance');
           return true;
         }

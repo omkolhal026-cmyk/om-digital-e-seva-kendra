@@ -11315,12 +11315,7 @@ export async function generateMonthEndPayroll(
       const dayOfWeek = new Date(year, month - 1, day).getDay();
 
       const record = attMap.get(dateStr);
-      let status = record ? record.status : null;
-
-      // Default Sunday if not explicitly overridden
-      if (!status && dayOfWeek === 0) {
-        status = 'Sunday';
-      }
+      const status = record ? record.status : null;
 
       dailySnapshot[dateStr] = status || 'Not Marked';
 

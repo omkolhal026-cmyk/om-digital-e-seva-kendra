@@ -6519,10 +6519,38 @@ async function startServer() {
   // Staff Attendance & Salary Endpoints
   // ==========================================
 
+  const ATTENDANCE_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+  const ALLOWED_ATTENDANCE_STATUSES = new Set<string>([
+    'Present',
+    'Absent',
+    'Half Day',
+    'Sunday',
+    'Paid Leave',
+    'Compensatory Off',
+    'Office Holiday',
+  ]);
+
+  const isValidAttendanceDate = (dateStr: unknown): dateStr is string => {
+    if (typeof dateStr !== 'string' || !ATTENDANCE_DATE_REGEX.test(dateStr)) {
+      return false;
+    }
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    return (
+      parsed.getUTCFullYear() === y &&
+      parsed.getUTCMonth() === m - 1 &&
+      parsed.getUTCDate() === d
+    );
+  };
+
   // GET Today Attendance Status for Admin (First login check in Asia/Kolkata timezone)
   app.get('/api/staff-attendance/today-status', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'Access Denied: Admin privileges required' });
       }
@@ -6576,13 +6604,16 @@ async function startServer() {
       const markedCount = staffStatusList.filter((s) => s.isMarked).length;
       const totalActiveStaff = activeStaff.length;
       const allStaffMarked = totalActiveStaff > 0 && markedCount >= totalActiveStaff;
+      const isOfficeHoliday =
+        totalActiveStaff > 0 &&
+        staffStatusList.every((s) => s.isMarked && s.status === 'Office Holiday');
       const isCompleted = allStaffMarked || totalActiveStaff === 0;
 
       return res.json({
         date: kolkataDateStr,
         dayOfWeek,
         isSunday,
-        isOfficeHoliday: false,
+        isOfficeHoliday,
         totalActiveStaff,
         markedCount,
         allStaffMarked,
@@ -6598,30 +6629,49 @@ async function startServer() {
   // POST Daily Batch Attendance: Admin marks all staff attendance in one transaction
   app.post('/api/staff-attendance/daily-batch', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच उपस्थिती नोंदवू शकतात (Only Admin can mark staff attendance)' });
       }
 
       const { date, records } = req.body;
-      if (!date || !Array.isArray(records) || records.length === 0) {
-        return res.status(400).json({ error: 'Valid date and records array required' });
+      if (!isValidAttendanceDate(date)) {
+        return res.status(400).json({ error: 'Valid date in YYYY-MM-DD format is required' });
+      }
+      if (!Array.isArray(records) || records.length === 0) {
+        return res.status(400).json({ error: 'Valid records array is required' });
+      }
+
+      // Validate all statuses before persisting any record
+      for (const item of records) {
+        if (!item?.userId) continue;
+        const candidateStatus = item.status ?? 'Present';
+        if (typeof candidateStatus !== 'string' || !ALLOWED_ATTENDANCE_STATUSES.has(candidateStatus)) {
+          return res.status(400).json({
+            error: `Invalid attendance status '${String(candidateStatus)}'. Allowed values: ${Array.from(ALLOWED_ATTENDANCE_STATUSES).join(', ')}`,
+          });
+        }
       }
 
       let savedCount = 0;
       for (const item of records) {
-        if (!item.userId) continue;
+        if (!item?.userId) continue;
         const status = item.status || 'Present';
+        const isOffStatus = status === 'Absent' || status === 'Office Holiday';
         await upsertStaffAttendanceRecord({
-          userId: item.userId,
-          username: item.username || item.name || 'Staff',
-          date: date,
-          status: status,
-          inTime: item.inTime || '09:30',
-          outTime: item.outTime || '18:30',
-          notes: item.notes || null,
+          userId: String(item.userId),
+          username: String(item.username || item.name || 'Staff'),
+          date,
+          status,
+          inTime: isOffStatus ? null : (item.inTime || '09:30'),
+          outTime: isOffStatus ? null : (item.outTime || '18:30'),
+          notes: item.notes ? String(item.notes) : null,
           markedBy: currentUsername,
         });
         savedCount++;
@@ -6649,15 +6699,26 @@ async function startServer() {
   // GET Attendance: Staff can ONLY fetch their own attendance. Admin can fetch for all or specific staff.
   app.get('/api/staff-attendance', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUserId = (req as any).user?.id || (req.headers['x-user-id'] as string) || '';
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || '';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUserId = String(authUser.id || '');
+      const currentUsername = String(authUser.name || authUser.username || '');
 
       const { month, startDate, endDate } = req.query as {
         month?: string;
         startDate?: string;
         endDate?: string;
       };
+
+      if (startDate && !isValidAttendanceDate(startDate)) {
+        return res.status(400).json({ error: 'Invalid startDate format (expected YYYY-MM-DD)' });
+      }
+      if (endDate && !isValidAttendanceDate(endDate)) {
+        return res.status(400).json({ error: 'Invalid endDate format (expected YYYY-MM-DD)' });
+      }
 
       let targetUserId: string | undefined;
       let targetUsername: string | undefined;
@@ -6690,8 +6751,12 @@ async function startServer() {
   // POST Attendance: Only Admin can mark, edit, or finalize attendance
   app.post('/api/staff-attendance', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच उपस्थिती नोंदवू किंवा बदलू शकतात (Only Admin can mark or edit staff attendance)' });
@@ -6701,11 +6766,19 @@ async function startServer() {
       if (!userId || !username || !date || !status) {
         return res.status(400).json({ error: 'userId, username, date, and status are required' });
       }
+      if (!isValidAttendanceDate(date)) {
+        return res.status(400).json({ error: 'Valid date in YYYY-MM-DD format is required' });
+      }
+      if (typeof status !== 'string' || !ALLOWED_ATTENDANCE_STATUSES.has(status)) {
+        return res.status(400).json({
+          error: `Invalid attendance status '${String(status)}'. Allowed values: ${Array.from(ALLOWED_ATTENDANCE_STATUSES).join(', ')}`,
+        });
+      }
 
       const result = await upsertStaffAttendanceRecord({
         id,
-        userId,
-        username,
+        userId: String(userId),
+        username: String(username),
         date,
         status,
         inTime,
@@ -6724,7 +6797,11 @@ async function startServer() {
   // DELETE Attendance: Only Admin can delete attendance
   app.delete('/api/staff-attendance/:id', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच उपस्थिती हटवू शकतात (Only Admin can delete staff attendance)' });
       }
@@ -6740,9 +6817,13 @@ async function startServer() {
   // GET Salaries: Staff can ONLY view their own salary summary. Admin can view all or specific.
   app.get('/api/staff-salaries', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUserId = (req as any).user?.id || (req.headers['x-user-id'] as string) || '';
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || '';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUserId = String(authUser.id || '');
+      const currentUsername = String(authUser.name || authUser.username || '');
 
       const { monthYear } = req.query as { monthYear?: string };
 
@@ -6774,8 +6855,12 @@ async function startServer() {
   // POST Salary: Only Admin can create, edit, or finalize salaries
   app.post('/api/staff-salaries', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच वेतन नोंदी करू किंवा बदलू शकतात (Only Admin can manage staff salaries)' });
@@ -6826,7 +6911,11 @@ async function startServer() {
   // DELETE Salary: Only Admin can delete salary records
   app.delete('/api/staff-salaries/:id', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच वेतन नोंद हटवू शकतात (Only Admin can delete staff salary)' });
       }
@@ -6842,8 +6931,12 @@ async function startServer() {
   // GENERATE Month-End Payroll (Admin only)
   app.post('/api/staff-salaries/generate', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच महिन्याचे वेतन तयार करू शकतात (Only Admin can generate month-end payroll)' });
@@ -6871,8 +6964,12 @@ async function startServer() {
   // FINALIZE & LOCK Month-End Payroll (Admin only)
   app.post('/api/staff-salaries/finalize', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच वेतन अंतिम/लॉक करू शकतात (Only Admin can finalize payroll)' });
@@ -6894,8 +6991,12 @@ async function startServer() {
   // ADJUST Finalized Salary (Admin only)
   app.post('/api/staff-salaries/adjust', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच वेतन दुरुस्ती करू शकतात (Only Admin can adjust finalized salary)' });
@@ -6923,8 +7024,12 @@ async function startServer() {
   // GET Salary Payments (Staff can ONLY view their own payments, Admin can view all or filtered)
   app.get('/api/staff-salary-payments', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUserId = (req as any).user?.id || (req.headers['x-user-id'] as string) || '';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUserId = String(authUser.id || '');
 
       const { salaryId, userId, monthYear } = req.query as {
         salaryId?: string;
@@ -6955,8 +7060,12 @@ async function startServer() {
   // RECORD Salary Payment (Admin only)
   app.post('/api/staff-salary-payments', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच वेतन वितरण नोंदवू शकतात (Only Admin can record salary payments)' });
@@ -7001,8 +7110,12 @@ async function startServer() {
   // DELETE Salary Payment (Admin only)
   app.delete('/api/staff-salary-payments/:id', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
-      const currentUsername = (req as any).user?.name || (req as any).user?.username || (req.headers['x-user-username'] as string) || 'Admin';
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
+      const currentUsername = String(authUser.name || authUser.username || 'Admin');
 
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच पेमेंट नोंद हटवू शकतात (Only Admin can delete salary payments)' });
@@ -7019,7 +7132,11 @@ async function startServer() {
   // GET Payroll Audit Logs (Admin only)
   app.get('/api/staff-payroll-audit-logs', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच ऑडिट लॉग पाहू शकतात' });
       }
@@ -7041,7 +7158,11 @@ async function startServer() {
   // EXPORT Month-End Salary Excel (Admin only)
   app.get('/api/staff-salaries/export-excel', async (req, res) => {
     try {
-      const userRole = String((req as any).user?.role || req.headers['x-user-role'] || 'operator').toLowerCase();
+      const authUser = (req as any).user;
+      if (!authUser) {
+        return res.status(401).json({ error: 'Unauthorized: Valid authentication required' });
+      }
+      const userRole = String(authUser.role || '').toLowerCase();
       if (userRole !== 'admin') {
         return res.status(403).json({ error: 'फक्त अॅडमिनच वेतन एक्सेल डाउनलोड करू शकतात' });
       }

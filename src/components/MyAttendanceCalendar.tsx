@@ -142,12 +142,7 @@ export const MyAttendanceCalendar: React.FC<MyAttendanceCalendarProps> = ({ curr
       const dayOfWeek = new Date(currentYear, currentMonth, day).getDay();
 
       const existingRecord = recordsMap.get(dateStr);
-      let status: AttendanceStatus | null = existingRecord ? existingRecord.status : null;
-
-      // Default Sunday if no record explicitly overrides
-      if (!status && dayOfWeek === 0) {
-        status = 'Sunday';
-      }
+      const status: AttendanceStatus | null = existingRecord ? existingRecord.status : null;
 
       grid.push({
         isEmpty: false,

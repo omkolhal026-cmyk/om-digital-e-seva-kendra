@@ -1,25 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
   XCircle,
   Clock,
   Save,
-  ArrowRight,
-  Sparkles,
-  ShieldCheck,
   AlertCircle,
-  RefreshCw,
-  User as UserIcon,
-  Phone,
+  Loader2,
+  CalendarOff,
+  Users,
+  ArrowLeft,
+  Calendar,
 } from 'lucide-react';
-import { User, AttendanceStatus } from '../types';
+import { User, AttendanceStatus, StaffAttendanceRecord } from '../types';
+import { getTodayIST } from '../utils/dateUtils';
+import { toast } from '../utils/toastConfig';
 
-interface StaffAttendanceItem {
+interface ActiveStaffProfile {
   userId: string;
   username: string;
   name: string;
-  mobile?: string;
+  mobile: string;
+}
+
+interface StaffAttendanceItem extends ActiveStaffProfile {
   isMarked: boolean;
   status: AttendanceStatus;
   inTime: string;
@@ -35,31 +39,139 @@ interface DailyStaffAttendanceModuleProps {
 }
 
 const MARATHI_MONTHS = [
-  'जानेवारी', 'फेब्रुवारी', 'मार्च', 'एप्रिल', 'मे', 'जून',
-  'जुलै', 'ऑगस्ट', 'सप्टेंबर', 'ऑक्टोबर', 'नोव्हेंबर', 'डिसेंबर'
+  'जानेवारी',
+  'फेब्रुवारी',
+  'मार्च',
+  'एप्रिल',
+  'मे',
+  'जून',
+  'जुलै',
+  'ऑगस्ट',
+  'सप्टेंबर',
+  'ऑक्टोबर',
+  'नोव्हेंबर',
+  'डिसेंबर',
 ];
 
 const MARATHI_DAYS = [
-  'रविवार', 'सोमवार', 'मंगळवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'
+  'रविवार',
+  'सोमवार',
+  'मंगळवार',
+  'बुधवार',
+  'गुरुवार',
+  'शुक्रवार',
+  'शनिवार',
 ];
 
+const ENGLISH_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const STATUS_OPTIONS: Array<{
+  value: AttendanceStatus;
+  label: string;
+  matchValues: AttendanceStatus[];
+  activeClasses: string;
+  inactiveHover: string;
+  title: string;
+}> = [
+  {
+    value: 'Present',
+    label: 'हजर',
+    matchValues: ['Present'],
+    activeClasses: 'bg-emerald-600 text-white border-emerald-600 shadow-2xs',
+    inactiveHover: 'hover:text-emerald-700 hover:bg-emerald-50/70',
+    title: 'हजर (Present)',
+  },
+  {
+    value: 'Absent',
+    label: 'गैरहजर',
+    matchValues: ['Absent'],
+    activeClasses: 'bg-rose-600 text-white border-rose-600 shadow-2xs',
+    inactiveHover: 'hover:text-rose-700 hover:bg-rose-50/70',
+    title: 'गैरहजर (Absent — वेतन कपात लागू)',
+  },
+  {
+    value: 'Half Day',
+    label: 'अर्धा दिवस',
+    matchValues: ['Half Day'],
+    activeClasses: 'bg-amber-500 text-white border-amber-500 shadow-2xs',
+    inactiveHover: 'hover:text-amber-700 hover:bg-amber-50/70',
+    title: 'अर्धा दिवस (Half Day)',
+  },
+  {
+    value: 'Office Holiday',
+    label: 'सुट्टी',
+    matchValues: ['Office Holiday', 'Sunday'],
+    activeClasses: 'bg-indigo-600 text-white border-indigo-600 shadow-2xs',
+    inactiveHover: 'hover:text-indigo-700 hover:bg-indigo-50/70',
+    title: 'कार्यालयीन सुट्टी (Office Holiday — वेतन कपात नाही)',
+  },
+  {
+    value: 'Paid Leave',
+    label: 'रजा',
+    matchValues: ['Paid Leave', 'Compensatory Off'],
+    activeClasses: 'bg-violet-600 text-white border-violet-600 shadow-2xs',
+    inactiveHover: 'hover:text-violet-700 hover:bg-violet-50/70',
+    title: 'सशुल्क रजा (Paid Leave — वेतन कपात नाही)',
+  },
+];
+
+const getInitials = (name: string): string => {
+  const parts = (name || 'S').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'S';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
+const isTimeDisabledStatus = (status: AttendanceStatus): boolean =>
+  status === 'Absent' || status === 'Office Holiday';
+
 export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProps> = ({
-  currentUser,
   onSuccessSaved,
   onSkipToDashboard,
   getAuthHeaders,
 }) => {
+  const fallbackToday = useMemo(() => getTodayIST(), []);
+
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingDate, setLoadingDate] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [todayDate, setTodayDate] = useState<string>('');
-  const [dayOfWeek, setDayOfWeek] = useState<number>(0);
-  const [isSunday, setIsSunday] = useState<boolean>(false);
-  const [isCompletedAlready, setIsCompletedAlready] = useState<boolean>(false);
-  const [staffList, setStaffList] = useState<StaffAttendanceItem[]>([]);
 
-  // Fetch status on mount
-  const fetchTodayStatus = async () => {
+  const [todayDate, setTodayDate] = useState<string>(fallbackToday);
+  const [selectedDate, setSelectedDate] = useState<string>(fallbackToday);
+  const [activeStaffDirectory, setActiveStaffDirectory] = useState<ActiveStaffProfile[]>([]);
+  const [staffList, setStaffList] = useState<StaffAttendanceItem[]>([]);
+  const [isCompletedForDate, setIsCompletedForDate] = useState<boolean>(false);
+
+  // Merge active staff with saved attendance records for any selected date
+  const buildMergedList = useCallback(
+    (directory: ActiveStaffProfile[], savedRecords: StaffAttendanceRecord[]) => {
+      const byUserId = new Map<string, StaffAttendanceRecord>();
+      for (const r of savedRecords) {
+        if (r.userId) byUserId.set(String(r.userId), r);
+      }
+
+      const merged: StaffAttendanceItem[] = directory.map((staff) => {
+        const rec = byUserId.get(String(staff.userId));
+        return {
+          ...staff,
+          isMarked: Boolean(rec && rec.status),
+          status: (rec?.status as AttendanceStatus) || 'Present',
+          inTime: rec?.inTime || '09:30',
+          outTime: rec?.outTime || '18:30',
+          notes: rec?.notes || '',
+        };
+      });
+
+      const completed = directory.length > 0 && merged.every((s) => s.isMarked);
+      setStaffList(merged);
+      setIsCompletedForDate(completed);
+    },
+    []
+  );
+
+  // Load initial today-status (active staff directory + today's saved records)
+  const fetchInitialStatus = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -67,49 +179,105 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
         headers: getAuthHeaders(),
       });
       if (!res.ok) {
-        throw new Error('आजची उपस्थिती स्थिती तपासण्यात अडचण आली.');
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || 'आजची उपस्थिती स्थिती तपासण्यात अडचण आली.');
       }
       const data = await res.json();
-      setTodayDate(data.date || '');
-      setDayOfWeek(data.dayOfWeek ?? 0);
-      setIsSunday(Boolean(data.isSunday));
-      setIsCompletedAlready(Boolean(data.isCompleted));
+      const serverToday = data.date || fallbackToday;
+      setTodayDate(serverToday);
+      setSelectedDate(serverToday);
 
-      if (Array.isArray(data.staff)) {
-        setStaffList(
-          data.staff.map((s: any) => ({
-            userId: s.userId,
-            username: s.username,
-            name: s.name || s.username,
-            mobile: s.mobile || '',
-            isMarked: Boolean(s.isMarked),
-            status: (s.status as AttendanceStatus) || 'Present',
-            inTime: s.inTime || '09:30',
-            outTime: s.outTime || '18:30',
-            notes: s.notes || '',
-          }))
-        );
-      }
+      const rawStaff: any[] = Array.isArray(data.staff) ? data.staff : [];
+      const directory: ActiveStaffProfile[] = rawStaff.map((s) => ({
+        userId: String(s.userId),
+        username: String(s.username || ''),
+        name: String(s.name || s.username || 'Staff'),
+        mobile: String(s.mobile || ''),
+      }));
+      setActiveStaffDirectory(directory);
+
+      const items: StaffAttendanceItem[] = rawStaff.map((s) => ({
+        userId: String(s.userId),
+        username: String(s.username || ''),
+        name: String(s.name || s.username || 'Staff'),
+        mobile: String(s.mobile || ''),
+        isMarked: Boolean(s.isMarked),
+        status: (s.status as AttendanceStatus) || 'Present',
+        inTime: s.inTime || '09:30',
+        outTime: s.outTime || '18:30',
+        notes: s.notes || '',
+      }));
+
+      setStaffList(items);
+      setIsCompletedForDate(Boolean(data.isCompleted) && directory.length > 0);
     } catch (err: any) {
-      console.error('Error fetching today attendance:', err);
-      setError(err?.message || 'माहिती लोड करण्यात त्रुटी आली.');
+      const msg = err?.message || 'माहिती लोड करण्यात त्रुटी आली.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  };
+  }, [fallbackToday, getAuthHeaders]);
 
   useEffect(() => {
-    fetchTodayStatus();
-  }, []);
+    fetchInitialStatus();
+  }, [fetchInitialStatus]);
 
-  // Update a specific staff member's field
-  const handleUpdateStaff = (userId: string, fields: Partial<StaffAttendanceItem>) => {
-    setStaffList((prev) =>
-      prev.map((item) => (item.userId === userId ? { ...item, ...fields } : item))
-    );
+  // Load saved attendance for a chosen date from /api/staff-attendance
+  const handleDateChange = async (newDate: string) => {
+    if (!newDate) return;
+    if (newDate > todayDate) {
+      toast.warning('भविष्यातील तारखेची उपस्थिती नोंदवता येत नाही.');
+      return;
+    }
+
+    setSelectedDate(newDate);
+    setLoadingDate(true);
+    setError(null);
+
+    try {
+      const res = await fetch(
+        `/api/staff-attendance?startDate=${encodeURIComponent(newDate)}&endDate=${encodeURIComponent(newDate)}`,
+        { headers: getAuthHeaders() }
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || 'निवडलेल्या तारखेची उपस्थिती लोड करता आली नाही.');
+      }
+      const savedRecords: StaffAttendanceRecord[] = await res.json();
+      buildMergedList(activeStaffDirectory, Array.isArray(savedRecords) ? savedRecords : []);
+    } catch (err: any) {
+      const msg = err?.message || 'उपस्थिती माहिती लोड करण्यात त्रुटी आली.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoadingDate(false);
+    }
   };
 
-  // Quick action: Mark all staff as Present
+  // Update a single staff member
+  const handleUpdateStaff = useCallback(
+    (userId: string, fields: Partial<StaffAttendanceItem>) => {
+      setStaffList((prev) =>
+        prev.map((item) => {
+          if (item.userId !== userId) return item;
+          const next = { ...item, ...fields };
+          if (
+            fields.status &&
+            !isTimeDisabledStatus(fields.status) &&
+            (!next.inTime || !next.outTime)
+          ) {
+            next.inTime = next.inTime || '09:30';
+            next.outTime = next.outTime || '18:30';
+          }
+          return next;
+        })
+      );
+    },
+    []
+  );
+
+  // Quick action: All Present
   const handleMarkAllPresent = () => {
     setStaffList((prev) =>
       prev.map((item) => ({
@@ -119,11 +287,63 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
         outTime: item.outTime || '18:30',
       }))
     );
+    toast.info('सर्व कर्मचारी हजर (Present) म्हणून निवडले.');
   };
 
-  // Submit and save attendance
+  // Quick action: Office Holiday (no salary deduction; disables In/Out times)
+  const handleMarkOfficeHoliday = () => {
+    setStaffList((prev) =>
+      prev.map((item) => ({
+        ...item,
+        status: 'Office Holiday',
+        notes: item.notes || 'कार्यालयीन सुट्टी',
+      }))
+    );
+    toast.info('सर्व कर्मचाऱ्यांसाठी आज कार्यालयीन सुट्टी (Office Holiday) निवडली.');
+  };
+
+  // Live summary counts
+  const summary = useMemo(() => {
+    let present = 0;
+    let absent = 0;
+    let halfDay = 0;
+    let leaveOrHoliday = 0;
+
+    for (const s of staffList) {
+      if (s.status === 'Present') present++;
+      else if (s.status === 'Absent') absent++;
+      else if (s.status === 'Half Day') halfDay++;
+      else leaveOrHoliday++;
+    }
+
+    return {
+      total: staffList.length,
+      present,
+      absent,
+      halfDay,
+      leaveOrHoliday,
+    };
+  }, [staffList]);
+
+  // Formatted selected date (Marathi & English)
+  const dateDisplay = useMemo(() => {
+    if (!selectedDate) return { marathi: '', english: '', isToday: true };
+    const [y, m, d] = selectedDate.split('-').map(Number);
+    const dayIdx = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const mName = MARATHI_MONTHS[m - 1] || '';
+    const mDay = MARATHI_DAYS[dayIdx] || '';
+    const eDay = ENGLISH_DAYS[dayIdx] || '';
+    return {
+      marathi: `${d} ${mName} ${y} (${mDay})`,
+      english: `${selectedDate} · ${eDay}`,
+      isToday: selectedDate === todayDate,
+    };
+  }, [selectedDate, todayDate]);
+
+  // Save attendance batch
   const handleSaveAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (staffList.length === 0) {
       onSkipToDashboard();
       return;
@@ -134,15 +354,18 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
 
     try {
       const payload = {
-        date: todayDate,
-        records: staffList.map((s) => ({
-          userId: s.userId,
-          username: s.name || s.username,
-          status: s.status,
-          inTime: s.inTime || '09:30',
-          outTime: s.outTime || '18:30',
-          notes: s.notes || '',
-        })),
+        date: selectedDate,
+        records: staffList.map((s) => {
+          const hideTimes = isTimeDisabledStatus(s.status);
+          return {
+            userId: s.userId,
+            username: s.name || s.username,
+            status: s.status,
+            inTime: hideTimes ? '' : s.inTime || '09:30',
+            outTime: hideTimes ? '' : s.outTime || '18:30',
+            notes: s.notes.trim(),
+          };
+        }),
       };
 
       const res = await fetch('/api/staff-attendance/daily-batch', {
@@ -151,264 +374,507 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'उपस्थिती सेव्ह करताना त्रुटी आली.');
       }
 
-      // Notify parent to transition to dashboard with success message
-      onSuccessSaved();
+      setIsCompletedForDate(true);
+      setStaffList((prev) => prev.map((item) => ({ ...item, isMarked: true })));
+
+      if (selectedDate === todayDate) {
+        toast.success('आजची उपस्थिती यशस्वीरीत्या सेव्ह झाली!');
+        onSuccessSaved();
+      } else {
+        toast.success(`${selectedDate} ची उपस्थिती यशस्वीरीत्या सेव्ह झाली!`);
+        setSaving(false);
+      }
     } catch (err: any) {
-      console.error('Failed to save daily attendance:', err);
-      setError(err?.message || 'उपस्थिती सेव्ह होऊ शकली नाही. कृपया पुन्हा प्रयत्न करा.');
+      const msg = err?.message || 'उपस्थिती सेव्ह होऊ शकली नाही. कृपया पुन्हा प्रयत्न करा.';
+      setError(msg);
+      toast.error(msg);
       setSaving(false);
     }
   };
 
-  // Format date in Marathi and English
-  const dateFormatted = React.useMemo(() => {
-    if (!todayDate) return { marathi: '', english: '' };
-    const [y, m, d] = todayDate.split('-').map(Number);
-    const mName = MARATHI_MONTHS[m - 1] || '';
-    const dayName = MARATHI_DAYS[dayOfWeek] || '';
-    return {
-      marathi: `${d} ${mName} ${y} (${dayName})`,
-      english: `${todayDate} (${dayName})`,
-    };
-  }, [todayDate, dayOfWeek]);
-
   if (loading) {
     return (
-      <div className="min-h-[400px] flex flex-col items-center justify-center p-8 bg-white rounded-2xl border border-slate-200">
-        <RefreshCw className="w-8 h-8 text-blue-600 animate-spin mb-3" />
-        <p className="text-sm font-semibold text-slate-700">आजची उपस्थिती माहिती तपासत आहे...</p>
-        <p className="text-xs text-slate-400 mt-1">Please wait while checking today's attendance status.</p>
+      <div className="max-w-6xl mx-auto">
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="space-y-2">
+              <div className="h-5 w-48 bg-slate-100 rounded animate-pulse" />
+              <div className="h-3.5 w-64 bg-slate-100 rounded animate-pulse" />
+            </div>
+            <div className="h-9 w-40 bg-slate-100 rounded-lg animate-pulse" />
+          </div>
+          <div className="p-6 space-y-3">
+            {[1, 2, 3, 4].map((row) => (
+              <div
+                key={row}
+                className="h-12 bg-slate-50 rounded-lg border border-slate-100 animate-pulse"
+              />
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-4 p-2 sm:p-4">
-      {/* 1. Header Banner */}
-      <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white p-5 sm:p-6 rounded-2xl shadow-md relative overflow-hidden">
-        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-200 border border-blue-400/30 text-xs font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Admin First Login of the Day</span>
+    <div className="max-w-6xl mx-auto pb-4">
+      <form
+        onSubmit={handleSaveAttendance}
+        className="bg-white rounded-xl border border-slate-200 overflow-hidden"
+      >
+        {/* 1. COMPACT CLEAN ERP HEADER */}
+        <div className="px-5 py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <CalendarDays className="w-5 h-5" />
             </div>
-            <h2 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
-              <CalendarDays className="w-6 h-6 text-blue-300" />
-              <span>दैनिक कर्मचारी उपस्थिती (Daily Staff Attendance)</span>
-            </h2>
-            <p className="text-xs text-blue-200/90 font-medium">
-              तारीख: <strong className="text-white">{dateFormatted.marathi}</strong> • {dateFormatted.english}
-            </p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h1 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+                  दैनिक कर्मचारी उपस्थिती
+                </h1>
+                {isCompletedForDate ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                    <CheckCircle2 className="w-3 h-3" />
+                    पूर्ण झाली ✓
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+                    <Clock className="w-3 h-3" />
+                    नोंद बाकी
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                <span className="font-medium text-slate-700">{dateDisplay.marathi}</span>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span className="font-mono tabular-nums">{dateDisplay.english}</span>
+              </p>
+            </div>
           </div>
 
-          <div className="flex flex-col sm:items-end gap-2">
-            <div className="px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-xs border border-white/20 text-right">
-              <div className="text-[10px] text-blue-200 uppercase font-semibold">एकूण सक्रिय कर्मचारी</div>
-              <div className="text-lg font-black text-white">{staffList.length} Staff Members</div>
+          {/* Right: Date Picker */}
+          <div className="flex items-center gap-2 shrink-0">
+            <label
+              htmlFor="attendance-date-picker"
+              className="text-xs font-medium text-slate-500 whitespace-nowrap"
+            >
+              तारीख:
+            </label>
+            <div className="relative">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="attendance-date-picker"
+                type="date"
+                value={selectedDate}
+                max={todayDate}
+                disabled={saving || loadingDate}
+                onChange={(e) => handleDateChange(e.target.value)}
+                className="pl-8 pr-3 py-1.5 bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-lg text-xs font-mono tabular-nums font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 transition-colors cursor-pointer disabled:opacity-60"
+              />
             </div>
-            {isCompletedAlready && (
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                ✓ आजची नोंद आधीच पूर्ण झाली आहे (Completed)
-              </span>
+            {!dateDisplay.isToday && (
+              <button
+                type="button"
+                onClick={() => handleDateChange(todayDate)}
+                disabled={loadingDate || saving}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                आज
+              </button>
             )}
           </div>
         </div>
 
-        {/* Informative Prompt */}
-        <div className="mt-4 pt-3 border-t border-white/10 text-xs text-blue-100/80 flex items-center justify-between flex-wrap gap-2">
-          <span>
-            {isCompletedAlready
-              ? 'टीप: आजची उपस्थिती आधीच सेव्ह झाली आहे. आपण आवश्यक असल्यास दुरुस्ती करून पुन्हा सेव्ह करू शकता किंवा थेट डॅशबोर्डवर जाऊ शकता.'
-              : 'कृपया सर्व कर्मचाऱ्यांची आजची उपस्थिती तपासून सेव्ह करा. सेव्ह केल्यावर आपण थेट डॅशबोर्डवर जाल.'}
-          </span>
-          <button
-            type="button"
-            onClick={onSkipToDashboard}
-            className="text-xs font-semibold text-blue-200 hover:text-white underline inline-flex items-center gap-1"
-          >
-            <span>डॅशबोर्डवर जा (Go to Dashboard)</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+        {/* 2. LIVE SUMMARY STRIP (Compact Metric Pills in 1 Row) */}
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center flex-wrap gap-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs">
+              <span className="text-slate-500 font-medium">एकूण</span>
+              <span className="font-mono tabular-nums font-bold text-slate-900">
+                {summary.total}
+              </span>
+            </div>
 
-      {/* Error Alert */}
-      {error && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-          <span>{error}</span>
-        </div>
-      )}
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50/80 border border-emerald-200/90 text-xs">
+              <span className="text-emerald-700 font-medium">हजर</span>
+              <span className="font-mono tabular-nums font-bold text-emerald-800">
+                {summary.present}
+              </span>
+            </div>
 
-      {/* 2. Quick Actions Bar */}
-      <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
-          <Sparkles className="w-4 h-4 text-blue-600" />
-          <span>जलद कृती (Quick Actions):</span>
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-50/80 border border-rose-200/90 text-xs">
+              <span className="text-rose-700 font-medium">गैरहजर</span>
+              <span className="font-mono tabular-nums font-bold text-rose-800">
+                {summary.absent}
+              </span>
+            </div>
+
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50/80 border border-amber-200/90 text-xs">
+              <span className="text-amber-800 font-medium">अर्धा दिवस</span>
+              <span className="font-mono tabular-nums font-bold text-amber-900">
+                {summary.halfDay}
+              </span>
+            </div>
+
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-indigo-50/80 border border-indigo-200/90 text-xs">
+              <span className="text-indigo-700 font-medium">सुट्टी / रजा</span>
+              <span className="font-mono tabular-nums font-bold text-indigo-800">
+                {summary.leaveOrHoliday}
+              </span>
+            </div>
+          </div>
+
+          {/* 3. CLEAN QUICK ACTIONS */}
+          <div className="flex items-center flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleMarkAllPresent}
+              disabled={saving || loadingDate || staffList.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-emerald-700 border border-emerald-300 hover:bg-emerald-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>सर्व हजर करा (All Present)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleMarkOfficeHoliday}
+              disabled={saving || loadingDate || staffList.length === 0}
+              title="सर्व कर्मचाऱ्यांना कार्यालयीन सुट्टी मार्क करा (वेतन कपात नाही)"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <CalendarOff className="w-3.5 h-3.5" />
+              <span>आज कार्यालयीन सुट्टी (Office Holiday)</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleMarkAllPresent}
-            className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 text-xs font-bold transition-colors inline-flex items-center gap-1.5"
-          >
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>सर्व हजर करा (All Present)</span>
-          </button>
-        </div>
-      </div>
+        {/* Inline Error Alert */}
+        {error && (
+          <div className="mx-5 mt-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{error}</span>
+          </div>
+        )}
 
-      {/* 3. Staff Attendance Entries Form */}
-      <form onSubmit={handleSaveAttendance} className="space-y-4">
-        <div className="space-y-3">
+        {/* 4. SLEEK ALIGNED STAFF TABLE (DESKTOP) & STACKED CARDS (MOBILE) */}
+        <div
+          className={`transition-opacity duration-150 ${
+            loadingDate ? 'opacity-50 pointer-events-none' : 'opacity-100'
+          }`}
+        >
           {staffList.length === 0 ? (
-            <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-slate-400 text-xs">
-              कोणतेही सक्रिय कर्मचारी (Operators) आढळले नाहीत.
+            <div className="py-14 px-5 text-center">
+              <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                <Users className="w-5 h-5" />
+              </div>
+              <p className="text-sm font-semibold text-slate-800">
+                कोणतेही सक्रिय कर्मचारी आढळले नाहीत
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Active operators will appear here automatically for daily attendance tracking.
+              </p>
             </div>
           ) : (
-            staffList.map((staff, idx) => (
-              <div
-                key={staff.userId}
-                className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs hover:border-slate-300 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4"
-              >
-                {/* Staff Info */}
-                <div className="flex items-center gap-3 min-w-[200px]">
-                  <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-800 font-bold flex items-center justify-center shrink-0">
-                    <UserIcon className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 leading-tight">
-                      {staff.name}
-                    </h4>
-                    <div className="text-xs text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
-                      <span>@{staff.username}</span>
-                      {staff.mobile && (
-                        <span className="flex items-center gap-0.5 text-slate-400">
-                          <Phone className="w-3 h-3" />
-                          {staff.mobile}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
+            <>
+              {/* DESKTOP TABLE */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/60 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                      <th className="py-2.5 pl-5 pr-3">कर्मचारी</th>
+                      <th className="py-2.5 px-3">स्थिती</th>
+                      <th className="py-2.5 px-3">वेळ (In / Out)</th>
+                      <th className="py-2.5 pl-3 pr-5">शेरा</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {staffList.map((staff) => {
+                      const timeDisabled = isTimeDisabledStatus(staff.status);
+                      return (
+                        <tr
+                          key={staff.userId}
+                          className="hover:bg-slate-50/70 transition-colors"
+                        >
+                          {/* Column 1: Avatar + Name + @username / mobile */}
+                          <td className="py-3 pl-5 pr-3 align-middle min-w-[210px]">
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200/80 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
+                                {getInitials(staff.name)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-slate-900 truncate max-w-[190px]">
+                                  {staff.name}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                  <span className="truncate max-w-[100px]">
+                                    @{staff.username}
+                                  </span>
+                                  {staff.mobile && (
+                                    <>
+                                      <span aria-hidden="true" className="text-slate-300">
+                                        ·
+                                      </span>
+                                      <span className="font-mono tabular-nums text-slate-500">
+                                        {staff.mobile}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
 
-                {/* Status Selection: Present, Absent, Half Day */}
-                <div className="flex items-center gap-1.5 bg-slate-50 p-1 rounded-xl border border-slate-200">
-                  {/* Present Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateStaff(staff.userId, { status: 'Present' })}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                      staff.status === 'Present'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-200/60'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>हजर (Present)</span>
-                  </button>
+                          {/* Column 2: Clean Segmented Pill Selector */}
+                          <td className="py-3 px-3 align-middle">
+                            <div
+                              role="radiogroup"
+                              aria-label={`${staff.name} attendance status`}
+                              className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100/90 border border-slate-200/80"
+                            >
+                              {STATUS_OPTIONS.map((opt) => {
+                                const isActive = opt.matchValues.includes(staff.status);
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={isActive}
+                                    title={opt.title}
+                                    onClick={() =>
+                                      handleUpdateStaff(staff.userId, {
+                                        status: opt.value,
+                                      })
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-md text-xs font-semibold border transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                                      isActive
+                                        ? opt.activeClasses
+                                        : `border-transparent text-slate-600 ${opt.inactiveHover}`
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
 
-                  {/* Absent Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateStaff(staff.userId, { status: 'Absent' })}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                      staff.status === 'Absent'
-                        ? 'bg-rose-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-200/60'
-                    }`}
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>गैरहजर (Absent)</span>
-                  </button>
+                          {/* Column 3: Compact In / Out Time Inputs */}
+                          <td className="py-3 px-3 align-middle whitespace-nowrap">
+                            {timeDisabled ? (
+                              <span className="text-xs text-slate-400 font-medium select-none">
+                                {staff.status === 'Office Holiday'
+                                  ? 'सुट्टी (वेळ नाही)'
+                                  : 'गैरहजर (वेळ नाही)'}
+                              </span>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <input
+                                  type="time"
+                                  aria-label={`${staff.name} in time`}
+                                  value={staff.inTime}
+                                  onChange={(e) =>
+                                    handleUpdateStaff(staff.userId, {
+                                      inTime: e.target.value,
+                                    })
+                                  }
+                                  className="px-2 py-1 text-xs font-mono tabular-nums text-slate-700 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-slate-400 w-[96px]"
+                                />
+                                <span className="text-slate-300 text-xs">–</span>
+                                <input
+                                  type="time"
+                                  aria-label={`${staff.name} out time`}
+                                  value={staff.outTime}
+                                  onChange={(e) =>
+                                    handleUpdateStaff(staff.userId, {
+                                      outTime: e.target.value,
+                                    })
+                                  }
+                                  className="px-2 py-1 text-xs font-mono tabular-nums text-slate-700 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-slate-400 w-[96px]"
+                                />
+                              </div>
+                            )}
+                          </td>
 
-                  {/* Half Day Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateStaff(staff.userId, { status: 'Half Day' })}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                      staff.status === 'Half Day'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-200/60'
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>अर्धा दिवस (Half Day)</span>
-                  </button>
-                </div>
-
-                {/* In / Out Times & Notes */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1">
-                    <label className="text-[10px] font-bold text-slate-500">In:</label>
-                    <input
-                      type="time"
-                      value={staff.inTime}
-                      disabled={staff.status === 'Absent'}
-                      onChange={(e) => handleUpdateStaff(staff.userId, { inTime: e.target.value })}
-                      className="px-2 py-1 text-xs rounded-lg border border-slate-300 bg-white font-mono disabled:opacity-50"
-                    />
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    <label className="text-[10px] font-bold text-slate-500">Out:</label>
-                    <input
-                      type="time"
-                      value={staff.outTime}
-                      disabled={staff.status === 'Absent'}
-                      onChange={(e) => handleUpdateStaff(staff.userId, { outTime: e.target.value })}
-                      className="px-2 py-1 text-xs rounded-lg border border-slate-300 bg-white font-mono disabled:opacity-50"
-                    />
-                  </div>
-
-                  <input
-                    type="text"
-                    placeholder="शेरा / Note (पर्यायी)"
-                    value={staff.notes}
-                    onChange={(e) => handleUpdateStaff(staff.userId, { notes: e.target.value })}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white min-w-[140px] max-w-[200px]"
-                  />
-                </div>
+                          {/* Column 4: Note */}
+                          <td className="py-3 pl-3 pr-5 align-middle min-w-[165px]">
+                            <input
+                              type="text"
+                              placeholder="शेरा (पर्यायी)..."
+                              value={staff.notes}
+                              onChange={(e) =>
+                                handleUpdateStaff(staff.userId, {
+                                  notes: e.target.value,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 bg-slate-50/70 focus:bg-white border border-slate-200 rounded-md focus:outline-none focus:border-slate-400 transition-colors"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            ))
+
+              {/* MOBILE STACKED CARDS */}
+              <div className="md:hidden divide-y divide-slate-200">
+                {staffList.map((staff) => {
+                  const timeDisabled = isTimeDisabledStatus(staff.status);
+                  return (
+                    <div key={staff.userId} className="p-4 space-y-3 bg-white">
+                      {/* Staff Identity */}
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
+                          {getInitials(staff.name)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-900 truncate">
+                            {staff.name}
+                          </div>
+                          <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                            <span>@{staff.username}</span>
+                            {staff.mobile && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-300">
+                                  ·
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  {staff.mobile}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Large Tap-Friendly Status Pills */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {STATUS_OPTIONS.map((opt) => {
+                          const isActive = opt.matchValues.includes(staff.status);
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateStaff(staff.userId, { status: opt.value })
+                              }
+                              className={`min-h-[40px] px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                                isActive
+                                  ? opt.activeClasses
+                                  : 'bg-slate-50 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Times (hidden/muted when Absent or Office Holiday) & Note */}
+                      {!timeDisabled && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                              In Time
+                            </label>
+                            <input
+                              type="time"
+                              value={staff.inTime}
+                              onChange={(e) =>
+                                handleUpdateStaff(staff.userId, {
+                                  inTime: e.target.value,
+                                })
+                              }
+                              className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-slate-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                              Out Time
+                            </label>
+                            <input
+                              type="time"
+                              value={staff.outTime}
+                              onChange={(e) =>
+                                handleUpdateStaff(staff.userId, {
+                                  outTime: e.target.value,
+                                })
+                              }
+                              className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-slate-400"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        placeholder="शेरा / Note (पर्यायी)..."
+                        value={staff.notes}
+                        onChange={(e) =>
+                          handleUpdateStaff(staff.userId, { notes: e.target.value })
+                        }
+                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-slate-400"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
 
-        {/* 4. Bottom Sticky / Fixed Action Footer */}
-        <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-slate-500">
-            <span className="font-semibold text-slate-700">टीप:</span> उपस्थिती नोंद TiDB Cloud डेटाबेसमध्ये कायमस्वरूपी सेव्ह होते आणि ऑपरेटर कॅलेंडर व अहवालात तत्काळ अपडेट होते.
+        {/* 5. SINGLE CLEAN STICKY FOOTER */}
+        <div className="sticky bottom-0 z-20 px-5 py-3.5 bg-white/95 backdrop-blur-xs border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+            <span>तारीख</span>
+            <span className="font-mono tabular-nums font-semibold text-slate-800">
+              {selectedDate}
+            </span>
+            <span aria-hidden="true" className="text-slate-300">
+              ·
+            </span>
+            <span>
+              <strong className="font-mono tabular-nums text-slate-800">
+                {staffList.length}
+              </strong>{' '}
+              कर्मचाऱ्यांची उपस्थिती सेव्ह होईल
+            </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onSkipToDashboard}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
-              डॅशबोर्डवर जा (Skip)
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>डॅशबोर्डवर जा</span>
             </button>
 
             <button
               type="submit"
-              disabled={saving || staffList.length === 0}
-              className="px-5 py-2.5 rounded-xl brand-gradient text-white text-xs font-bold shadow-md hover:opacity-95 disabled:opacity-60 flex items-center gap-2"
+              disabled={saving || loadingDate || staffList.length === 0}
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
             >
               {saving ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>सेव्ह करत आहे...</span>
                 </>
               ) : (
                 <>
-                  <Save className="w-4 h-4" />
-                  <span>उपस्थिती सेव्ह करा व डॅशबोर्ड उघडा</span>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>उपस्थिती सेव्ह करा</span>
                 </>
               )}
             </button>
