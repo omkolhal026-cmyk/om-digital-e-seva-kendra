@@ -1,0 +1,17 @@
+name: Keep Render Awake (Office Hours IST)
+
+on:
+  schedule:
+    # Runs every <=14 minutes from 04:00 to 15:56 UTC (9:30 AM to 9:26 PM IST)
+    # ~60 runs/day * 31 days = ~1,860 minutes/month (within GitHub's 2,000 free private repo minutes)
+    - cron: '0,14,28,42,56 4-15 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render health endpoint
+        run: |
+          response=$(curl -fsS --max-time 60 https://om-digital-e-seva-kendra.onrender.com/api/health)
+          echo "Health check response: $response"
