@@ -30,6 +30,7 @@ import {
   SubAgentUserSummary,
 } from '../types';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface SubAgentEntriesModuleProps {
   currentUser: User | null;
@@ -105,6 +106,10 @@ export const SubAgentEntriesModule: React.FC<SubAgentEntriesModuleProps> = ({
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
+    const token = sessionStorage.getItem('om_eseva_token');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
     if (currentUser) {
       headers['x-user-id'] = currentUser.id;
       headers['x-user-username'] = currentUser.username;
@@ -112,8 +117,9 @@ export const SubAgentEntriesModule: React.FC<SubAgentEntriesModuleProps> = ({
     return headers;
   };
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoading(true);
     try {
       if (isAdmin) {
         // Load sub-agents list for the filter dropdown
@@ -134,15 +140,17 @@ export const SubAgentEntriesModule: React.FC<SubAgentEntriesModuleProps> = ({
         setClaims(Array.isArray(data.claims) ? data.claims : []);
       }
     } catch (err) {
-      console.error('Failed to load sub-agent entries:', err);
+      if (!isSilent) console.error('Failed to load sub-agent entries:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
   }, [selectedSubAgentId]);
+
+  useLiveSync(['registrations', 'renewals', 'claims', 'users'], () => loadData(true));
 
   // Combined and filtered datasets
   const filteredRegistrations = useMemo(() => {

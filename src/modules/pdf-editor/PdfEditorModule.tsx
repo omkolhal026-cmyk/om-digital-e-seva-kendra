@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import {
+  ArrowLeft,
   Camera,
+  ChevronLeft,
+  ChevronRight,
   CopyPlus,
   Download,
   Eraser,
@@ -11,6 +14,8 @@ import {
   History,
   Loader2,
   MousePointer2,
+  PanelRightClose,
+  PanelRightOpen,
   Printer,
   RotateCcw,
   Save,
@@ -157,7 +162,11 @@ function printPdfBytesViaIframe(bytes: ArrayBuffer | Uint8Array): boolean {
   }
 }
 
-export const PdfEditorModule: React.FC = () => {
+interface PdfEditorModuleProps {
+  onBack?: () => void;
+}
+
+export const PdfEditorModule: React.FC<PdfEditorModuleProps> = ({ onBack }) => {
   // Loaded document state
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -176,6 +185,8 @@ export const PdfEditorModule: React.FC = () => {
   const [zoom, setZoom] = useState<number>(1);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
+  const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(true);
+  const canvasScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Storage collections
   const [projects, setProjects] = useState<PdfProject[]>([]);
@@ -380,6 +391,38 @@ export const PdfEditorModule: React.FC = () => {
     if (!file) return;
     guardIfDirty(`uploading "${file.name}"`, () => performBlankPdfUpload(file));
   };
+
+  const closeCurrentPdf = useCallback(() => {
+    destroyPdfHandle(pdfHandleRef.current);
+    pdfHandleRef.current = null;
+    setPdfBytes(null);
+    setPdfDoc(null);
+    setPageCount(0);
+    setFileName('');
+    setPageMetricsMap({});
+    setActiveProject(null);
+    setFields([]);
+    setSelectedFieldId(null);
+    setEditingFieldId(null);
+    setTool('select');
+    setZoom(1);
+    setIsDirty(false);
+  }, []);
+
+  const handleBackClick = useCallback(() => {
+    if (pdfBytes && pdfDoc) {
+      guardIfDirty('returning to PDF Form Filler home', closeCurrentPdf);
+    } else if (onBack) {
+      onBack();
+    }
+  }, [pdfBytes, pdfDoc, guardIfDirty, closeCurrentPdf, onBack]);
+
+  const handleSlideCanvas = useCallback((direction: 'left' | 'right') => {
+    const container = canvasScrollRef.current;
+    if (!container) return;
+    const delta = direction === 'left' ? -260 : 260;
+    container.scrollBy({ left: delta, behavior: 'smooth' });
+  }, []);
 
   // Field operations
   const handleUpdateField = useCallback((id: string, patch: Partial<PdfField>) => {
@@ -1009,6 +1052,22 @@ export const PdfEditorModule: React.FC = () => {
       {/* TOP COMMAND BAR */}
       <header className="bg-white border-b border-slate-200 px-3.5 py-2 flex items-center justify-between gap-3 shrink-0 overflow-x-auto">
         <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          {(Boolean(pdfBytes && pdfDoc) || Boolean(onBack)) && (
+            <button
+              type="button"
+              onClick={handleBackClick}
+              title={
+                pdfBytes && pdfDoc
+                  ? 'मागे जा (Back to PDF Projects / Home)'
+                  : 'डॅशबोर्डवर मागे जा (Back to Dashboard)'
+              }
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-slate-700" />
+              <span>Back</span>
+            </button>
+          )}
+
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
               <FileText className="w-4 h-4" />
@@ -1263,31 +1322,80 @@ export const PdfEditorModule: React.FC = () => {
             </button>
           </div>
 
-          {/* Zoom Controls */}
-          <div className="flex items-center gap-1 shrink-0">
+          {/* Slide & Zoom Controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleSlideCanvas('left')}
+                className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-300 text-xs font-semibold text-slate-700 hover:text-blue-800 flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                title="डावीकडे सरकवा (Slide PDF Left)"
+              >
+                <ChevronLeft className="w-3.5 h-3.5 text-blue-700" />
+                <span>Left</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSlideCanvas('right')}
+                className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-300 text-xs font-semibold text-slate-700 hover:text-blue-800 flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer"
+                title="उजवीकडे सरकवा (Slide PDF Right)"
+              >
+                <span>Right</span>
+                <ChevronRight className="w-3.5 h-3.5 text-blue-700" />
+              </button>
+            </div>
+
+            <div className="h-4 w-px bg-slate-300 mx-0.5" />
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
+                className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-mono tabular-nums font-semibold text-slate-700 min-w-[52px] cursor-pointer"
+                title="Reset Zoom to 100%"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))))}
+                className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="h-4 w-px bg-slate-300 mx-0.5" />
+
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
-              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-              title="Zoom Out"
+              onClick={() => setIsRightPanelOpen((open) => !open)}
+              className={`px-2 py-1 rounded-md border text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                isRightPanelOpen
+                  ? 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                  : 'border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-800'
+              }`}
+              title={
+                isRightPanelOpen
+                  ? 'उजवे पॅनल लपवा (Slide Properties Panel Out)'
+                  : 'उजवे पॅनल दाखवा (Slide Properties Panel In)'
+              }
             >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-mono tabular-nums font-semibold text-slate-700 min-w-[52px]"
-              title="Reset Zoom to 100%"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))))}
-              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-              title="Zoom In"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
+              {isRightPanelOpen ? (
+                <PanelRightClose className="w-3.5 h-3.5" />
+              ) : (
+                <PanelRightOpen className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden md:inline">{isRightPanelOpen ? 'Hide Panel' : 'Show Panel'}</span>
             </button>
           </div>
         </div>
@@ -1410,75 +1518,80 @@ export const PdfEditorModule: React.FC = () => {
         /* ACTIVE EDITOR WORKSPACE (Scrollable Multi-Page Canvas + Right Properties Panel) */
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <div
+            ref={canvasScrollRef}
             onClick={() => {
               if (tool === 'select') {
                 setSelectedFieldId(null);
                 setEditingFieldId(null);
               }
             }}
-            className="flex-1 overflow-auto bg-slate-200/80 p-6 flex flex-col items-center gap-8"
+            className="flex-1 overflow-auto bg-slate-200/80 p-6"
           >
-            {tool !== 'select' && (
-              <div className="sticky top-0 z-30 bg-slate-900 text-white text-xs font-medium px-3.5 py-1.5 rounded-lg shadow flex items-center gap-2">
-                <span>
-                  Click anywhere on a PDF page to place{' '}
-                  <strong>
-                    {tool === 'text'
-                      ? 'Text Field'
-                      : tool === 'photo'
-                      ? 'Passport Photo'
-                      : tool === 'signature'
-                      ? 'Signature / Stamp'
-                      : 'Whiteout Box'}
-                  </strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setTool('select');
-                  }}
-                  className="ml-1 text-[11px] underline text-sky-300 hover:text-white"
-                >
-                  Cancel (Esc)
-                </button>
-              </div>
-            )}
+            <div className="min-w-max mx-auto flex flex-col items-center gap-8">
+              {tool !== 'select' && (
+                <div className="sticky top-0 z-30 bg-slate-900 text-white text-xs font-medium px-3.5 py-1.5 rounded-lg shadow flex items-center gap-2">
+                  <span>
+                    Click anywhere on a PDF page to place{' '}
+                    <strong>
+                      {tool === 'text'
+                        ? 'Text Field'
+                        : tool === 'photo'
+                        ? 'Passport Photo'
+                        : tool === 'signature'
+                        ? 'Signature / Stamp'
+                        : 'Whiteout Box'}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTool('select');
+                    }}
+                    className="ml-1 text-[11px] underline text-sky-300 hover:text-white"
+                  >
+                    Cancel (Esc)
+                  </button>
+                </div>
+              )}
 
-            {pageNumbers.map((pageNum) => (
-              <div key={pageNum} onClick={(e) => e.stopPropagation()}>
-                <PdfPageCanvas
-                  pdfDoc={pdfDoc}
-                  pageNumber={pageNum}
-                  zoom={zoom}
-                  tool={tool}
-                  fields={fields.filter((f) => f.pageNumber === pageNum)}
-                  selectedFieldId={selectedFieldId}
-                  editingFieldId={editingFieldId}
-                  onSelectField={setSelectedFieldId}
-                  onStartEditingField={setEditingFieldId}
-                  onUpdateField={handleUpdateField}
-                  onCreateFieldAt={handleCreateFieldAt}
-                  onRequestImageUpload={requestImageUploadForField}
-                  onPageMetrics={handlePageMetrics}
-                />
-              </div>
-            ))}
+              {pageNumbers.map((pageNum) => (
+                <div key={pageNum} onClick={(e) => e.stopPropagation()}>
+                  <PdfPageCanvas
+                    pdfDoc={pdfDoc}
+                    pageNumber={pageNum}
+                    zoom={zoom}
+                    tool={tool}
+                    fields={fields.filter((f) => f.pageNumber === pageNum)}
+                    selectedFieldId={selectedFieldId}
+                    editingFieldId={editingFieldId}
+                    onSelectField={setSelectedFieldId}
+                    onStartEditingField={setEditingFieldId}
+                    onUpdateField={handleUpdateField}
+                    onCreateFieldAt={handleCreateFieldAt}
+                    onRequestImageUpload={requestImageUploadForField}
+                    onPageMetrics={handlePageMetrics}
+                  />
+                </div>
+              ))}
+            </div>
           </div>
 
-          <RightPropertiesPanel
-            fields={fields}
-            selectedField={selectedField}
-            onSelectField={(id) => {
-              setSelectedFieldId(id);
-              setEditingFieldId(null);
-            }}
-            onUpdateField={handleUpdateField}
-            onDeleteField={handleDeleteField}
-            onDuplicateField={handleDuplicateField}
-            onRequestImageUpload={requestImageUploadForField}
-            onClearCustomerFields={handleClearCustomerFields}
-          />
+          {isRightPanelOpen && (
+            <RightPropertiesPanel
+              fields={fields}
+              selectedField={selectedField}
+              onSelectField={(id) => {
+                setSelectedFieldId(id);
+                setEditingFieldId(null);
+              }}
+              onUpdateField={handleUpdateField}
+              onDeleteField={handleDeleteField}
+              onDuplicateField={handleDuplicateField}
+              onRequestImageUpload={requestImageUploadForField}
+              onClearCustomerFields={handleClearCustomerFields}
+            />
+          )}
         </div>
       )}
 

@@ -42,6 +42,7 @@ import { WorkerRegistration, WorkerRenewal, WorkerClaim, User } from '../types';
 import { useVerificationTalukas, buildTalukaOptionsWithValue } from '../hooks/useVerificationTalukas';
 import { formatDate, exportToCSV } from '../utils/exportUtils';
 import { getClaimFinancials, formatClaimExcelRow } from '../utils/claimFinancials';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface SearchModuleProps {
   registrations: WorkerRegistration[];
@@ -191,6 +192,43 @@ export const SearchModule: React.FC<SearchModuleProps> = ({
   const [kitError, setKitError] = useState('');
   const [kitStock, setKitStock] = useState({ bhandi: 100, peti: 100, bag: 100 });
 
+  const fetchKitDataForModal = React.useCallback(async () => {
+    if (!kitModalWorker) return;
+    try {
+      const token = sessionStorage.getItem('om_eseva_token') || '';
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+      const cleanMh = (kitModalWorker.mhNumber || '').trim().toUpperCase();
+      const res = await fetch('/api/material-distributions', { headers });
+      if (res.ok) {
+        const list = await res.json();
+        const found = list.find((m: any) => m.mhNumber?.toUpperCase() === cleanMh || m.id === kitModalWorker.id);
+        if (found) {
+          setKitBhandi(found.bhandiStatus === 'Given');
+          const petiBagGiven =
+            found.petiStatus === 'Given' && found.bagStatus === 'Given';
+          setKitPeti(petiBagGiven);
+          setKitBag(petiBagGiven);
+        }
+      }
+      const invRes = await fetch('/api/material-inventory', { headers });
+      if (invRes.ok) {
+        const invList = await invRes.json();
+        if (Array.isArray(invList)) {
+          const bh = invList.find((i: any) => i.kitType === 'bhandi');
+          const pt = invList.find((i: any) => i.kitType === 'peti');
+          const bg = invList.find((i: any) => i.kitType === 'bag');
+          setKitStock({
+            bhandi: bh ? Number(bh.availableStock) : 100,
+            peti: pt ? Number(pt.availableStock) : 100,
+            bag: bg ? Number(bg.availableStock) : 100,
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching kit data for worker:', err);
+    }
+  }, [kitModalWorker]);
+
   useEffect(() => {
     if (!kitModalWorker) {
       setKitBhandi(false);
@@ -202,42 +240,15 @@ export const SearchModule: React.FC<SearchModuleProps> = ({
       setKitError('');
       return;
     }
+    fetchKitDataForModal();
+  }, [kitModalWorker, fetchKitDataForModal]);
 
-    const fetchKitData = async () => {
-      try {
-        const cleanMh = (kitModalWorker.mhNumber || '').trim().toUpperCase();
-        const res = await fetch('/api/material-distributions');
-        if (res.ok) {
-          const list = await res.json();
-          const found = list.find((m: any) => m.mhNumber?.toUpperCase() === cleanMh || m.id === kitModalWorker.id);
-          if (found) {
-            setKitBhandi(found.bhandiStatus === 'Given');
-            const petiBagGiven =
-              found.petiStatus === 'Given' && found.bagStatus === 'Given';
-            setKitPeti(petiBagGiven);
-            setKitBag(petiBagGiven);
-          }
-        }
-        const invRes = await fetch('/api/material-inventory');
-        if (invRes.ok) {
-          const invList = await invRes.json();
-          if (Array.isArray(invList)) {
-            const bh = invList.find((i: any) => i.kitType === 'bhandi');
-            const pt = invList.find((i: any) => i.kitType === 'peti');
-            const bg = invList.find((i: any) => i.kitType === 'bag');
-            setKitStock({
-              bhandi: bh ? Number(bh.availableStock) : 100,
-              peti: pt ? Number(pt.availableStock) : 100,
-              bag: bg ? Number(bg.availableStock) : 100,
-            });
-          }
-        }
-      } catch (err) {
-        console.error('Error fetching kit data for worker:', err);
-      }
-    };
-    fetchKitData();
-  }, [kitModalWorker]);
+  useLiveSync(
+    ['material-distributions', 'material-inventory'],
+    fetchKitDataForModal,
+    250,
+    Boolean(kitModalWorker)
+  );
 
   const handleKitDistributionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

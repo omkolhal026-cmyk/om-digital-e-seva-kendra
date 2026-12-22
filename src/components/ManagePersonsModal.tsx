@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { PersonSourceRecord, PersonUsageDetails } from '../types';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface ManagePersonsModalProps {
   isOpen: boolean;
@@ -63,9 +64,12 @@ export const ManagePersonsModal: React.FC<ManagePersonsModalProps> = ({
     return token ? { Authorization: `Bearer ${token}` } : {};
   };
 
-  const fetchPersons = async () => {
-    setIsLoading(true);
-    setErrorMessage(null);
+  const fetchPersons = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) {
+      setIsLoading(true);
+      setErrorMessage(null);
+    }
     try {
       const res = await fetch('/api/persons?includeInactive=true', {
         headers: {
@@ -81,9 +85,9 @@ export const ManagePersonsModal: React.FC<ManagePersonsModalProps> = ({
         setPersons(data);
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || 'नेटवर्क त्रुटी आली.');
+      if (!isSilent) setErrorMessage(err?.message || 'नेटवर्क त्रुटी आली.');
     } finally {
-      setIsLoading(false);
+      if (!isSilent) setIsLoading(false);
     }
   };
 
@@ -98,6 +102,8 @@ export const ManagePersonsModal: React.FC<ManagePersonsModalProps> = ({
       setShowInUseDialog(false);
     }
   }, [isOpen]);
+
+  useLiveSync(['persons'], () => fetchPersons(true), 250, isOpen);
 
   const notifyChange = (updatedName?: string) => {
     window.dispatchEvent(new CustomEvent('from-sources-updated', { detail: { name: updatedName } }));

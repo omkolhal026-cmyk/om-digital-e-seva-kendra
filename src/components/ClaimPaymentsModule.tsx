@@ -47,6 +47,7 @@ import {
 } from '../types';
 import { GLOBAL_TOAST_DURATION } from '../utils/toastConfig';
 import { getClaimFinancials } from '../utils/claimFinancials';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface ClaimPaymentsModuleProps {
   currentUser: User | null;
@@ -175,6 +176,10 @@ export const ClaimPaymentsModule: React.FC<ClaimPaymentsModuleProps> = ({ curren
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
+    const token = sessionStorage.getItem('om_eseva_token');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
     if (currentUser) {
       headers['x-user-id'] = currentUser.id;
       headers['x-user-username'] = currentUser.username;
@@ -250,25 +255,25 @@ export const ClaimPaymentsModule: React.FC<ClaimPaymentsModuleProps> = ({ curren
   };
 
   // Fetch Payment Lists
-  const fetchLists = async () => {
+  const fetchLists = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const res = await fetch('/api/claim-payments/lists', { headers: getAuthHeaders() });
       const data = await res.json();
       if (data.success && Array.isArray(data.lists)) {
         setLists(data.lists);
       }
     } catch (err) {
-      console.error('Error fetching payment lists:', err);
+      if (!silent) console.error('Error fetching payment lists:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   // Fetch Workers
-  const fetchWorkers = async (listNum?: string) => {
+  const fetchWorkers = async (listNum?: string, silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       let url = '/api/claim-payments/workers';
       const params = new URLSearchParams();
       if (listNum && listNum !== 'all') params.append('listNumber', listNum);
@@ -285,9 +290,9 @@ export const ClaimPaymentsModule: React.FC<ClaimPaymentsModuleProps> = ({ curren
         setWorkers(data.workers);
       }
     } catch (err) {
-      console.error('Error fetching workers:', err);
+      if (!silent) console.error('Error fetching workers:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -326,14 +331,19 @@ export const ClaimPaymentsModule: React.FC<ClaimPaymentsModuleProps> = ({ curren
   };
 
   // Refresh All
-  const refreshAll = () => {
+  const refreshAll = (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
     fetchStats();
-    fetchLists();
-    fetchWorkers();
+    fetchLists(isSilent);
+    fetchWorkers(undefined, isSilent);
     fetchExpenses();
     fetchOfficerCommissions();
     fetchSettings();
   };
+
+  useLiveSync(['claim-payments', 'claims'], () => {
+    refreshAll(true);
+  });
 
   useEffect(() => {
     fetchStats();

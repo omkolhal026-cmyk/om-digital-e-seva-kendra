@@ -6,6 +6,7 @@ import { DashboardView } from './components/DashboardView';
 import { GlobalToastContainer } from './components/GlobalToastContainer';
 import { GLOBAL_TOAST_DURATION } from './utils/toastConfig';
 import { clearVerificationTalukasCache } from './hooks/useVerificationTalukas';
+import { useLiveSyncConnection, useLiveSync } from './hooks/useLiveSync';
 import { dispatchDashboardDataChanged } from './utils/dailyIncome';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 
@@ -488,6 +489,60 @@ export default function App() {
       window.removeEventListener('refreshClaims', onRefreshClaimsEvent);
     };
   }, [currentUser?.id]);
+
+  // Single shared SSE connection for real-time cross-client synchronization
+  useLiveSyncConnection(Boolean(currentUser));
+
+  const isAuthenticated = Boolean(currentUser);
+  const isAdminUser = currentUser?.role === 'admin';
+
+  useLiveSync(['registrations'], loadRegistrations, 250, isAuthenticated);
+  useLiveSync(['renewals'], loadRenewals, 250, isAuthenticated);
+  useLiveSync(['claims'], loadClaims, 250, isAuthenticated);
+  useLiveSync(['followups'], loadFollowups, 250, isAuthenticated);
+  useLiveSync(['verification-reminders'], loadReminders, 250, isAuthenticated);
+  useLiveSync(
+    ['users'],
+    () => {
+      if (!currentUser || currentUser.role !== 'admin') return;
+      fetch('/api/users', { headers: getAuthHeaders() })
+        .then((res) => res.json())
+        .then((data) => {
+          if (Array.isArray(data)) setUsers(data);
+        })
+        .catch(() => {});
+    },
+    300,
+    isAuthenticated && isAdminUser
+  );
+  useLiveSync(
+    ['settings'],
+    () => {
+      if (!currentUser) return;
+      fetch('/api/settings', { headers: getAuthHeaders() })
+        .then((res) => res.json())
+        .then((data) => {
+          if (data && data.officeName) setSettings(data);
+        })
+        .catch(() => {});
+    },
+    300,
+    isAuthenticated
+  );
+  useLiveSync(
+    ['activity-logs'],
+    () => {
+      if (!currentUser || currentUser.role !== 'admin') return;
+      fetch('/api/activity-logs', { headers: getAuthHeaders() })
+        .then((res) => res.json())
+        .then((data) => {
+          if (Array.isArray(data)) setLogs(data);
+        })
+        .catch(() => {});
+    },
+    400,
+    isAuthenticated && isAdminUser
+  );
 
   // Login & Logout Handlers
   const handleLoginSuccess = async (user: User, _rememberMe: boolean = false) => {
@@ -1370,7 +1425,9 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'pdf-editor' && <PdfEditorModule />}
+            {activeTab === 'pdf-editor' && (
+              <PdfEditorModule onBack={() => setActiveTab('dashboard')} />
+            )}
 
             </Suspense>
           </div>

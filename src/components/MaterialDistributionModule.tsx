@@ -40,6 +40,7 @@ import { LoadingAnimation } from './LoadingAnimation';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
 import { toast } from '../utils/toastConfig';
 import { getTodayIST } from '../utils/dateUtils';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface MaterialDistributionModuleProps {
   currentUser: User;
@@ -763,11 +764,13 @@ export const MaterialDistributionModule: React.FC<MaterialDistributionModuleProp
   }, [getAuthHeaders]);
 
   const fetchRecords = useCallback(
-    async (isManualRefresh = false) => {
-      if (isManualRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
+    async (isManualRefresh = false, silent = false) => {
+      if (!silent) {
+        if (isManualRefresh) {
+          setRefreshing(true);
+        } else {
+          setLoading(true);
+        }
       }
       try {
         const res = await fetch('/api/material-distributions', {
@@ -781,14 +784,18 @@ export const MaterialDistributionModule: React.FC<MaterialDistributionModuleProp
         if (Array.isArray(data)) {
           setRecords(data);
         }
-        if (isManualRefresh) {
+        if (isManualRefresh && !silent) {
           toast.success('Material distribution list refreshed');
         }
       } catch (err: any) {
-        toast.error(err?.message || 'Error loading material distribution data');
+        if (!silent) {
+          toast.error(err?.message || 'Error loading material distribution data');
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!silent) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [getAuthHeaders]
@@ -798,6 +805,13 @@ export const MaterialDistributionModule: React.FC<MaterialDistributionModuleProp
     fetchRecords(false);
     fetchInventory();
   }, [fetchRecords, fetchInventory]);
+
+  useLiveSync(
+    ['material-distributions', 'material-inventory', 'registrations', 'renewals'],
+    async () => {
+      await Promise.all([fetchRecords(false, true), fetchInventory()]);
+    }
+  );
 
   const handleRefreshAll = useCallback(() => {
     fetchRecords(true);

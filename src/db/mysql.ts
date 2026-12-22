@@ -8463,6 +8463,10 @@ export interface DashboardSummaryStats {
     renIncome?: number;
   };
   talukaCounts: Record<string, number>;
+  talukaBreakdown?: Record<
+    string,
+    { registration: number; renewal: number; claim: number; total: number }
+  >;
   approvedReg?: number;
   oneYearRen?: number;
   threeYearRen?: number;
@@ -8519,6 +8523,8 @@ export async function getMySQLDashboardSummary(
     [dailyRegPaymentRows],
     [dailyRenPaymentRows],
     [talukaRows],
+    [talukaRenRows],
+    [talukaClmRows],
     matResult,
     waResult,
     rqResult,
@@ -8618,6 +8624,22 @@ export async function getMySQLDashboardSummary(
       LEFT JOIN users u ON r.created_by_user_id = u.id
       WHERE 1=1 ${userClauseReg}
       GROUP BY r.taluka
+    `, userParams),
+
+    p.query(`
+      SELECT COALESCE(r.taluka, 'Unknown') as taluka, COUNT(*) as count
+      FROM renewals r
+      LEFT JOIN users u ON r.created_by_user_id = u.id
+      WHERE 1=1 ${userClauseRen}
+      GROUP BY r.taluka
+    `, userParams),
+
+    p.query(`
+      SELECT COALESCE(c.taluka, 'Unknown') as taluka, COUNT(*) as count
+      FROM claims c
+      LEFT JOIN users u ON c.created_by_user_id = u.id
+      WHERE 1=1 ${userClauseClm}
+      GROUP BY c.taluka
     `, userParams),
 
     // Additional operational metrics with error isolation
@@ -8726,8 +8748,72 @@ export async function getMySQLDashboardSummary(
   });
 
   const talukaCounts: Record<string, number> = {};
+  const talukaAcc = new Map<
+    string,
+    { label: string; registration: number; renewal: number; claim: number }
+  >();
+
+  const pickBetterLabel = (existing: string, candidate: string): string => {
+    const isMixed = (s: string) => s !== s.toUpperCase() && s !== s.toLowerCase();
+    if (isMixed(candidate) && !isMixed(existing)) return candidate;
+    return existing;
+  };
+
+  const addTalukaCount = (
+    rawTaluka: unknown,
+    field: 'registration' | 'renewal' | 'claim',
+    countVal: unknown
+  ) => {
+    const cnt = Number(countVal) || 0;
+    if (cnt <= 0) return;
+    const trimmed = String(rawTaluka ?? '').trim().replace(/\s+/g, ' ');
+    const label = trimmed || 'Unknown';
+    const key = label.toLowerCase();
+    const cur = talukaAcc.get(key);
+    if (cur) {
+      cur.label = pickBetterLabel(cur.label, label);
+      cur[field] += cnt;
+    } else {
+      talukaAcc.set(key, {
+        label,
+        registration: field === 'registration' ? cnt : 0,
+        renewal: field === 'renewal' ? cnt : 0,
+        claim: field === 'claim' ? cnt : 0,
+      });
+    }
+  };
+
   for (const row of talukaRows || []) {
-    talukaCounts[row.taluka || 'Unknown'] = Number(row.count) || 0;
+    const cnt = Number(row.count) || 0;
+    talukaCounts[row.taluka || 'Unknown'] = cnt;
+    addTalukaCount(row.taluka, 'registration', cnt);
+  }
+  for (const row of talukaRenRows || []) {
+    addTalukaCount(row.taluka, 'renewal', row.count);
+  }
+  for (const row of talukaClmRows || []) {
+    addTalukaCount(row.taluka, 'claim', row.count);
+  }
+
+  const talukaBreakdown: Record<
+    string,
+    { registration: number; renewal: number; claim: number; total: number }
+  > = {};
+  const sortedTalukaEntries = Array.from(talukaAcc.values()).sort(
+    (a, b) =>
+      b.registration + b.renewal + b.claim - (a.registration + a.renewal + a.claim)
+  );
+  for (const item of sortedTalukaEntries) {
+    const displayLabel =
+      item.label === item.label.toLowerCase() && item.label !== 'unknown'
+        ? item.label.replace(/\b\w/g, (ch) => ch.toUpperCase())
+        : item.label;
+    talukaBreakdown[displayLabel] = {
+      registration: item.registration,
+      renewal: item.renewal,
+      claim: item.claim,
+      total: item.registration + item.renewal + item.claim,
+    };
   }
 
   const totalReg = Number(regRows?.[0]?.total) || 0;
@@ -8778,6 +8864,7 @@ export async function getMySQLDashboardSummary(
       renIncome: dailyIncomeCalc.renIncome,
     },
     talukaCounts,
+    talukaBreakdown,
     materialDistribution: {
       total: Number(matRow.total) || 0,
       pendingBhandi: Number(matRow.pendingBhandi) || 0,

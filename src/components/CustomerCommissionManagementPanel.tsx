@@ -35,6 +35,7 @@ import { formatDate } from '../utils/exportUtils';
 import { getClaimFinancials } from '../utils/claimFinancials';
 import { toast } from '../utils/toastConfig';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 // ----------------------------------------------------------------------------
 // TYPES & INTERFACES FOR CUSTOMER COMMISSION MANAGEMENT
@@ -319,6 +320,10 @@ export const CustomerCommissionManagementPanel: React.FC<CustomerCommissionManag
   useEffect(() => {
     fetchFollowupHistory(activeListScope);
   }, [activeListScope]);
+
+  useLiveSync(['claim-payments', 'claims'], async () => {
+    await Promise.all([fetchFollowupStatuses(), fetchFollowupHistory(activeListScope)]);
+  });
 
   const handleAddFollowupStatus = async (e: React.FormEvent) => {
     e.preventDefault();

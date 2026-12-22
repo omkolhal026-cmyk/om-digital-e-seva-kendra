@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ManagePersonsModal } from './ManagePersonsModal';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 export interface FromSourceSelectProps {
   value: string;
@@ -106,6 +107,25 @@ export const FromSourceSelect: React.FC<FromSourceSelectProps> = ({
       window.removeEventListener('from-sources-updated', handleSourcesUpdated);
     };
   }, [value]);
+
+  useLiveSync(['persons'], async () => {
+    try {
+      const res = await fetch(`/api/from-sources?type=${moduleType}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeader(),
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          setSources(data.filter(Boolean));
+        }
+      }
+    } catch {
+      // silent
+    }
+  });
 
   // Handle Outside Click
   useEffect(() => {

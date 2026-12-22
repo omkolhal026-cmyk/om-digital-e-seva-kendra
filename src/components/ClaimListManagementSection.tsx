@@ -41,6 +41,7 @@ import {
 } from './CustomerCommissionManagementPanel';
 import { AdhikariCommissionManagementPanel } from './AdhikariCommissionManagementPanel';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 const LIST_PAYMENT_COMPLETE_STORAGE_KEY = 'OM_DIGITAL_LIST_PAYMENT_COMPLETE_V1';
 
@@ -145,24 +146,26 @@ export const ClaimListManagementSection: React.FC<ClaimListManagementSectionProp
   };
 
   // Load completed lists map from Database (with local cache fallback)
-  React.useEffect(() => {
-    const fetchCompletedLists = async () => {
-      try {
-        const res = await fetch('/api/claim-list-payment-status', {
-          headers: getAuthHeaders(),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data.success && data.completedLists) {
-          setCompletedListsMap(data.completedLists);
-          try {
-            localStorage.setItem(LIST_PAYMENT_COMPLETE_STORAGE_KEY, JSON.stringify(data.completedLists));
-          } catch (_) {}
-          return;
-        }
-      } catch (err) {
+  const fetchCompletedLists = React.useCallback(async (isSilent = false) => {
+    try {
+      const res = await fetch('/api/claim-list-payment-status', {
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.completedLists) {
+        setCompletedListsMap(data.completedLists);
+        try {
+          localStorage.setItem(LIST_PAYMENT_COMPLETE_STORAGE_KEY, JSON.stringify(data.completedLists));
+        } catch (_) {}
+        return;
+      }
+    } catch (err) {
+      if (!isSilent) {
         console.warn('Could not fetch completed lists from database, using local cache:', err);
       }
+    }
 
+    if (!isSilent) {
       // Local fallback if offline
       try {
         const raw = localStorage.getItem(LIST_PAYMENT_COMPLETE_STORAGE_KEY);
@@ -170,10 +173,12 @@ export const ClaimListManagementSection: React.FC<ClaimListManagementSectionProp
       } catch (e) {
         console.error('Failed reading list payment complete status', e);
       }
-    };
-
-    fetchCompletedLists();
+    }
   }, []);
+
+  React.useEffect(() => {
+    fetchCompletedLists(false);
+  }, [fetchCompletedLists]);
 
   // Fetch saved government lists from Database
   const fetchSavedLists = React.useCallback(async () => {
@@ -201,6 +206,10 @@ export const ClaimListManagementSection: React.FC<ClaimListManagementSectionProp
   React.useEffect(() => {
     fetchSavedLists();
   }, [fetchSavedLists]);
+
+  useLiveSync(['claim-payments', 'claims'], async () => {
+    await Promise.all([fetchCompletedLists(true), fetchSavedLists()]);
+  });
 
   const handleOpenCreateListModal = () => {
     setNewListNumberInput('');

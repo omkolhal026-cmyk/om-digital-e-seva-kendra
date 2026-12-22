@@ -61,6 +61,7 @@ import {
 import { UiverseCheckbox } from './UiverseCheckbox';
 import { TableSlideControls } from './TableSlideControls';
 import { GLOBAL_TOAST_DURATION, toast } from '../utils/toastConfig';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface ClaimModuleProps {
   claims?: WorkerClaim[];
@@ -345,9 +346,12 @@ export const ClaimModule: React.FC<ClaimModuleProps> = ({
   // --------------------------------------------------------------------------
   // FETCH SCHEMES FROM SCHEME MASTER
   // --------------------------------------------------------------------------
-  const loadSchemes = async () => {
-    setIsLoadingSchemes(true);
-    setSchemeError(null);
+  const loadSchemes = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) {
+      setIsLoadingSchemes(true);
+      setSchemeError(null);
+    }
     try {
       const res = await fetch('/api/claim-schemes?includeInactive=true', {
         headers: getAuthHeaders(),
@@ -357,23 +361,26 @@ export const ClaimModule: React.FC<ClaimModuleProps> = ({
         if (Array.isArray(data)) {
           setClaimSchemes(data);
         }
-      } else {
+      } else if (!isSilent) {
         const err = await res.json().catch(() => ({}));
         setSchemeError(err.error || 'Failed to load schemes');
       }
     } catch (err: any) {
-      console.error('Error fetching claim schemes:', err);
-      setSchemeError('Error fetching claim schemes from server.');
+      if (!isSilent) {
+        console.error('Error fetching claim schemes:', err);
+        setSchemeError('Error fetching claim schemes from server.');
+      }
     } finally {
-      setIsLoadingSchemes(false);
+      if (!isSilent) setIsLoadingSchemes(false);
     }
   };
 
   // --------------------------------------------------------------------------
   // FETCH & MANAGE CLASS / YEAR DROPDOWN OPTIONS
   // --------------------------------------------------------------------------
-  const loadClassYears = async () => {
-    setIsLoadingClassYears(true);
+  const loadClassYears = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setIsLoadingClassYears(true);
     try {
       const res = await fetch('/api/claim-class-years', {
         headers: getAuthHeaders(),
@@ -385,9 +392,9 @@ export const ClaimModule: React.FC<ClaimModuleProps> = ({
         }
       }
     } catch (err) {
-      console.error('Error loading class years:', err);
+      if (!isSilent) console.error('Error loading class years:', err);
     } finally {
-      setIsLoadingClassYears(false);
+      if (!isSilent) setIsLoadingClassYears(false);
     }
   };
 
@@ -395,6 +402,10 @@ export const ClaimModule: React.FC<ClaimModuleProps> = ({
     loadSchemes();
     loadClassYears();
   }, []);
+
+  useLiveSync(['claims'], async () => {
+    await Promise.all([loadSchemes(true), loadClassYears(true)]);
+  });
 
   const handleAddClassYearOption = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();

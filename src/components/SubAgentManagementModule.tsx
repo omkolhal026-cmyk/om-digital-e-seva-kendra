@@ -32,6 +32,7 @@ import { SubAgentEntriesModule } from './SubAgentEntriesModule';
 import { ClassicSlideSwitch } from './ClassicSlideSwitch';
 import { LoadingAnimation } from './LoadingAnimation';
 import { GLOBAL_TOAST_DURATION } from '../utils/toastConfig';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface SubAgentManagementModuleProps {
   currentUser: User | null;
@@ -94,6 +95,10 @@ export const SubAgentManagementModule: React.FC<SubAgentManagementModuleProps> =
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
+    const token = sessionStorage.getItem('om_eseva_token');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
     if (currentUser) {
       headers['x-user-id'] = currentUser.id;
       headers['x-user-username'] = currentUser.username;
@@ -101,8 +106,9 @@ export const SubAgentManagementModule: React.FC<SubAgentManagementModuleProps> =
     return headers;
   };
 
-  const loadSubAgents = async () => {
-    setLoading(true);
+  const loadSubAgents = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoading(true);
     try {
       const res = await fetch('/api/sub-agents', { headers: getAuthHeaders() });
       if (res.ok) {
@@ -110,15 +116,17 @@ export const SubAgentManagementModule: React.FC<SubAgentManagementModuleProps> =
         setSubAgents(Array.isArray(data) ? data : []);
       }
     } catch (err) {
-      console.error('Failed to load sub-agents:', err);
+      if (!isSilent) console.error('Failed to load sub-agents:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadSubAgents();
   }, []);
+
+  useLiveSync(['registrations', 'renewals', 'claims', 'users'], () => loadSubAgents(true));
 
   const handleOpenAdd = () => {
     setModalError(null);

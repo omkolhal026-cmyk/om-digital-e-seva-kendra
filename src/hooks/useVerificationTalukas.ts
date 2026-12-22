@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import type { VerificationTalukaRecord } from '../types';
+import { useLiveSync } from './useLiveSync';
 
 export const VERIFICATION_TALUKAS_UPDATED_EVENT = 'verification-talukas-updated';
 
@@ -124,6 +125,11 @@ export function useVerificationTalukas() {
       window.removeEventListener(VERIFICATION_TALUKAS_UPDATED_EVENT, onUpdated);
     };
   }, []);
+
+  useLiveSync(['persons'], async () => {
+    const list = await fetchVerificationTalukasFromApi(true);
+    setTalukas(list);
+  });
 
   const talukaNames = useMemo(() => talukas.map((t) => t.name), [talukas]);
 

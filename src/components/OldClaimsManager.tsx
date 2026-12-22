@@ -32,6 +32,7 @@ import { FromSourceFilterSelect } from './FromSourceFilterSelect';
 import { FromSourceSelect } from './FromSourceSelect';
 import { UiverseCheckbox } from './UiverseCheckbox';
 import { TableSlideControls } from './TableSlideControls';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface OldClaimsManagerProps {
   currentUser?: User;
@@ -105,8 +106,8 @@ export const OldClaimsManager: React.FC<OldClaimsManagerProps> = ({
   };
 
   // Load Old Claims from Server with LocalStorage Fallback
-  const fetchOldClaims = async () => {
-    setLoading(true);
+  const fetchOldClaims = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/old-claims', {
         headers: getAuthHeaders(),
@@ -116,13 +117,17 @@ export const OldClaimsManager: React.FC<OldClaimsManagerProps> = ({
         if (Array.isArray(data)) {
           setOldClaims(data);
           localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
-          setLoading(false);
+          if (!silent) setLoading(false);
           return;
         }
       }
     } catch (e) {
-      console.warn('Could not fetch old claims from server, trying localStorage fallback', e);
+      if (!silent) {
+        console.warn('Could not fetch old claims from server, trying localStorage fallback', e);
+      }
     }
+
+    if (silent) return;
 
     // Fallback
     try {
@@ -143,6 +148,8 @@ export const OldClaimsManager: React.FC<OldClaimsManagerProps> = ({
   useEffect(() => {
     fetchOldClaims();
   }, []);
+
+  useLiveSync(['old-claims'], () => fetchOldClaims(true));
 
   // Update total amount automatically when scheme 1 or 2 amounts change
   const handleAmountChange = (s1: string, s2: string) => {

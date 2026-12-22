@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
 import { User, AttendanceStatus, StaffAttendanceRecord } from '../types';
 import { getTodayIST } from '../utils/dateUtils';
 import { toast } from '../utils/toastConfig';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface ActiveStaffProfile {
   userId: string;
@@ -142,6 +143,7 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
   const [activeStaffDirectory, setActiveStaffDirectory] = useState<ActiveStaffProfile[]>([]);
   const [staffList, setStaffList] = useState<StaffAttendanceItem[]>([]);
   const [isCompletedForDate, setIsCompletedForDate] = useState<boolean>(false);
+  const isDirtyRef = useRef<boolean>(false);
 
   // Merge active staff with saved attendance records for any selected date
   const buildMergedList = useCallback(
@@ -223,6 +225,54 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
     fetchInitialStatus();
   }, [fetchInitialStatus]);
 
+  // Silent background sync for the currently selected date (skipped if admin has unsaved edits or is saving)
+  const silentSyncSelectedDate = useCallback(async () => {
+    if (isDirtyRef.current || saving || loading) return;
+    try {
+      if (selectedDate === todayDate) {
+        const res = await fetch('/api/staff-attendance/today-status', {
+          headers: getAuthHeaders(),
+        });
+        if (!res.ok || isDirtyRef.current) return;
+        const data = await res.json();
+        const rawStaff: any[] = Array.isArray(data.staff) ? data.staff : [];
+        const directory: ActiveStaffProfile[] = rawStaff.map((s) => ({
+          userId: String(s.userId),
+          username: String(s.username || ''),
+          name: String(s.name || s.username || 'Staff'),
+          mobile: String(s.mobile || ''),
+        }));
+        setActiveStaffDirectory(directory);
+        setStaffList(
+          rawStaff.map((s) => ({
+            userId: String(s.userId),
+            username: String(s.username || ''),
+            name: String(s.name || s.username || 'Staff'),
+            mobile: String(s.mobile || ''),
+            isMarked: Boolean(s.isMarked),
+            status: (s.status as AttendanceStatus) || 'Present',
+            inTime: s.inTime || '09:30',
+            outTime: s.outTime || '18:30',
+            notes: s.notes || '',
+          }))
+        );
+        setIsCompletedForDate(Boolean(data.isCompleted) && directory.length > 0);
+      } else if (activeStaffDirectory.length > 0) {
+        const res = await fetch(
+          `/api/staff-attendance?startDate=${encodeURIComponent(selectedDate)}&endDate=${encodeURIComponent(selectedDate)}`,
+          { headers: getAuthHeaders() }
+        );
+        if (!res.ok || isDirtyRef.current) return;
+        const savedRecords: StaffAttendanceRecord[] = await res.json();
+        buildMergedList(activeStaffDirectory, Array.isArray(savedRecords) ? savedRecords : []);
+      }
+    } catch {
+      // silent background sync
+    }
+  }, [selectedDate, todayDate, saving, loading, getAuthHeaders, activeStaffDirectory, buildMergedList]);
+
+  useLiveSync(['attendance', 'users'], silentSyncSelectedDate);
+
   // Load saved attendance for a chosen date from /api/staff-attendance
   const handleDateChange = async (newDate: string) => {
     if (!newDate) return;
@@ -231,6 +281,7 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
       return;
     }
 
+    isDirtyRef.current = false;
     setSelectedDate(newDate);
     setLoadingDate(true);
     setError(null);
@@ -258,6 +309,7 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
   // Update a single staff member
   const handleUpdateStaff = useCallback(
     (userId: string, fields: Partial<StaffAttendanceItem>) => {
+      isDirtyRef.current = true;
       setStaffList((prev) =>
         prev.map((item) => {
           if (item.userId !== userId) return item;
@@ -279,6 +331,7 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
 
   // Quick action: All Present
   const handleMarkAllPresent = () => {
+    isDirtyRef.current = true;
     setStaffList((prev) =>
       prev.map((item) => ({
         ...item,
@@ -292,6 +345,7 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
 
   // Quick action: Office Holiday (no salary deduction; disables In/Out times)
   const handleMarkOfficeHoliday = () => {
+    isDirtyRef.current = true;
     setStaffList((prev) =>
       prev.map((item) => ({
         ...item,
@@ -379,6 +433,7 @@ export const DailyStaffAttendanceModule: React.FC<DailyStaffAttendanceModuleProp
         throw new Error(data.error || 'उपस्थिती सेव्ह करताना त्रुटी आली.');
       }
 
+      isDirtyRef.current = false;
       setIsCompletedForDate(true);
       setStaffList((prev) => prev.map((item) => ({ ...item, isMarked: true })));
 

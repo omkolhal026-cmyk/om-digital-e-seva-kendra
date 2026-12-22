@@ -44,6 +44,7 @@ import {
 } from '../types';
 import { ClassicSlideSwitch } from './ClassicSlideSwitch';
 import { GLOBAL_TOAST_DURATION } from '../utils/toastConfig';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface IwbmsCheckerModuleProps {
   currentUser: User | null;
@@ -134,6 +135,10 @@ export const IwbmsCheckerModule: React.FC<IwbmsCheckerModuleProps> = ({
 
   const getAuthHeaders = useCallback(() => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const token = sessionStorage.getItem('om_eseva_token');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
     if (currentUser) {
       headers['x-user-id'] = currentUser.id;
       headers['x-user-username'] = currentUser.username;
@@ -170,9 +175,9 @@ export const IwbmsCheckerModule: React.FC<IwbmsCheckerModuleProps> = ({
   }, [getAuthHeaders]);
 
   // Fetch jobs
-  const fetchJobs = useCallback(async () => {
+  const fetchJobs = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const params = new URLSearchParams();
       if (statusFilter !== 'ALL') params.append('status', statusFilter);
       if (typeFilter !== 'ALL') params.append('workerType', typeFilter);
@@ -188,7 +193,7 @@ export const IwbmsCheckerModule: React.FC<IwbmsCheckerModuleProps> = ({
     } catch {
       // ignore
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [statusFilter, typeFilter, searchMh, getAuthHeaders]);
 
@@ -216,6 +221,10 @@ export const IwbmsCheckerModule: React.FC<IwbmsCheckerModuleProps> = ({
     fetchJobs();
     fetchHistory();
   }, [fetchStatusSummary, fetchJobs, fetchHistory]);
+
+  useLiveSync(['iwbms', 'registrations', 'renewals', 'claims'], async () => {
+    await Promise.all([fetchStatusSummary(), fetchJobs(true), fetchHistory()]);
+  });
 
   // Polling interval
   useEffect(() => {

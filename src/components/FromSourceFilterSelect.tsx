@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, X, ChevronDown, UserCheck, Settings, UserPlus } from 'lucide-react';
 import { ManagePersonsModal } from './ManagePersonsModal';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 export interface FromSourceFilterSelectProps {
   value: string;
@@ -76,6 +77,10 @@ export const FromSourceFilterSelect: React.FC<FromSourceFilterSelectProps> = ({
       window.removeEventListener('from-sources-updated', handleGlobalUpdate);
     };
   }, []);
+
+  useLiveSync(['persons'], () => {
+    fetchSources();
+  });
 
   // Combine options from props and backend without duplicates
   const allDistinctSources = useMemo(() => {

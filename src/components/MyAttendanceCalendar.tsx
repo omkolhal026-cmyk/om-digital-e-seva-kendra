@@ -13,6 +13,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { User, StaffAttendanceRecord, AttendanceStatus } from '../types';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface MyAttendanceCalendarProps {
   currentUser: User;
@@ -61,9 +62,11 @@ export const MyAttendanceCalendar: React.FC<MyAttendanceCalendarProps> = ({ curr
     return `${y}-${m}-${d}`;
   }, [today]);
 
-  const fetchMonthData = async () => {
-    setLoading(true);
-    setError(null);
+  const fetchMonthData = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const token = sessionStorage.getItem('om_eseva_token') || '';
       const headers: Record<string, string> = {
@@ -83,16 +86,20 @@ export const MyAttendanceCalendar: React.FC<MyAttendanceCalendarProps> = ({ curr
       const attData = await attRes.json();
       setAttendanceRecords(Array.isArray(attData) ? attData : []);
     } catch (err: any) {
-      console.error('Error fetching staff attendance:', err);
-      setError(err?.message || 'माहिती लोड करण्यात अडचण आली.');
+      if (!silent) {
+        console.error('Error fetching staff attendance:', err);
+        setError(err?.message || 'माहिती लोड करण्यात अडचण आली.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchMonthData();
   }, [monthKey, currentUser.id]);
+
+  useLiveSync(['attendance'], () => fetchMonthData(true));
 
   // Navigate months
   const handlePrevMonth = () => {

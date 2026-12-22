@@ -35,6 +35,7 @@ import { TableSlideControls } from './TableSlideControls';
 import { LoadingAnimation } from './LoadingAnimation';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
 import { GLOBAL_TOAST_DURATION } from '../utils/toastConfig';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface WhatsappGroupPendingModuleProps {
   currentUser?: User | null;
@@ -188,10 +189,12 @@ export const WhatsappGroupPendingModule: React.FC<WhatsappGroupPendingModuleProp
     return headers;
   };
 
-  const fetchRecords = async (isManualRefresh = false) => {
-    if (isManualRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+  const fetchRecords = async (isManualRefresh = false, silent = false) => {
+    if (!silent) {
+      if (isManualRefresh) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+    }
 
     try {
       const res = await fetch('/api/whatsapp-group-trackings', {
@@ -206,13 +209,19 @@ export const WhatsappGroupPendingModule: React.FC<WhatsappGroupPendingModuleProp
         setRecords(data);
       }
     } catch (err: any) {
-      console.error('Error loading WhatsApp group trackings:', err);
-      setError(err?.message || 'Failed to load records');
+      if (!silent) {
+        console.error('Error loading WhatsApp group trackings:', err);
+        setError(err?.message || 'Failed to load records');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!silent) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
+
+  useLiveSync(['whatsapp-group', 'registrations', 'renewals'], () => fetchRecords(false, true));
 
   useEffect(() => {
     fetchRecords();

@@ -24,6 +24,7 @@ import { formatDate } from '../utils/exportUtils';
 import { getClaimFinancials } from '../utils/claimFinancials';
 import { toast } from '../utils/toastConfig';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 export type { AdhikariTalukaCommissionRecord, AdhikariPaymentStatus };
 
@@ -123,14 +124,19 @@ export const AdhikariCommissionManagementPanel: React.FC<AdhikariCommissionManag
   };
 
   // Fetch from Backend Database (/api/adhikari-commissions)
-  const fetchDatabaseRecords = async () => {
+  const fetchDatabaseRecords = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
     if (!isAdmin) {
-      setIsLoading(false);
-      setIsInitialized(true);
+      if (!isSilent) {
+        setIsLoading(false);
+        setIsInitialized(true);
+      }
       return;
     }
-    setIsLoading(true);
-    setDbError(null);
+    if (!isSilent) {
+      setIsLoading(true);
+      setDbError(null);
+    }
     try {
       const res = await fetch(
         `/api/adhikari-commissions?listNumber=${encodeURIComponent(listNumber.trim())}`,
@@ -150,23 +156,27 @@ export const AdhikariCommissionManagementPanel: React.FC<AdhikariCommissionManag
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(dbMap));
         } catch (_) {}
-      } else {
+      } else if (!isSilent) {
         throw new Error(data.error || 'Database मधून डेटा मिळवता आला नाही.');
       }
     } catch (err: any) {
-      console.warn('Database fetch failed, falling back to local cache:', err);
-      setIsDbConnected(false);
-      setDbError(err?.message || 'Database कनेक्शन त्रुटी');
-      // Offline fallback: load from localStorage if available
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          setCommissionStore(JSON.parse(raw));
-        }
-      } catch (_) {}
+      if (!isSilent) {
+        console.warn('Database fetch failed, falling back to local cache:', err);
+        setIsDbConnected(false);
+        setDbError(err?.message || 'Database कनेक्शन त्रुटी');
+        // Offline fallback: load from localStorage if available
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            setCommissionStore(JSON.parse(raw));
+          }
+        } catch (_) {}
+      }
     } finally {
-      setIsLoading(false);
-      setIsInitialized(true);
+      if (!isSilent) {
+        setIsLoading(false);
+        setIsInitialized(true);
+      }
     }
   };
 
@@ -175,6 +185,8 @@ export const AdhikariCommissionManagementPanel: React.FC<AdhikariCommissionManag
     if (!isAdmin) return;
     fetchDatabaseRecords();
   }, [listNumber, isAdmin]);
+
+  useLiveSync(['claim-payments'], () => fetchDatabaseRecords(true), 300, isAdmin);
 
   // 5. Total Adhikari Commission Form States for the selected Taluka
   const [enterAmountInput, setEnterAmountInput] = useState<string>('');

@@ -59,6 +59,7 @@ import {
 import { TableSlideControls } from './TableSlideControls';
 import { ClassicSlideSwitch } from './ClassicSlideSwitch';
 import { GLOBAL_TOAST_DURATION } from '../utils/toastConfig';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface RenewalVerificationModuleProps {
   currentUser: UserType | null;
@@ -235,8 +236,8 @@ export const RenewalVerificationModule: React.FC<RenewalVerificationModuleProps>
   };
 
   // 1. Fetch batches list
-  const loadBatches = async (preferBatchId?: string) => {
-    setIsLoadingBatches(true);
+  const loadBatches = async (preferBatchId?: string, silent = false) => {
+    if (!silent) setIsLoadingBatches(true);
     try {
       const res = await fetch('/api/renewal-check/batches', {
         headers: getAuthHeaders(),
@@ -251,9 +252,9 @@ export const RenewalVerificationModule: React.FC<RenewalVerificationModuleProps>
         }
       }
     } catch (err) {
-      console.error('Failed to load renewal check batches:', err);
+      if (!silent) console.error('Failed to load renewal check batches:', err);
     } finally {
-      setIsLoadingBatches(false);
+      if (!silent) setIsLoadingBatches(false);
     }
   };
 
@@ -263,9 +264,10 @@ export const RenewalVerificationModule: React.FC<RenewalVerificationModuleProps>
     status = filterStatus,
     search = searchQuery,
     opFilter = operatorFilter,
-    date = dateFilter
+    date = dateFilter,
+    silent = false
   ) => {
-    setIsLoadingQueue(true);
+    if (!silent) setIsLoadingQueue(true);
     try {
       const params = new URLSearchParams();
       if (status && status !== 'ALL') {
@@ -291,10 +293,12 @@ export const RenewalVerificationModule: React.FC<RenewalVerificationModuleProps>
         setQueueItems(data.items || []);
       }
     } catch (err) {
-      console.error('Failed to load batch queue details:', err);
-      showToast('बॅच तपशील लोड करण्यात अयशस्वी.');
+      if (!silent) {
+        console.error('Failed to load batch queue details:', err);
+        showToast('बॅच तपशील लोड करण्यात अयशस्वी.');
+      }
     } finally {
-      setIsLoadingQueue(false);
+      if (!silent) setIsLoadingQueue(false);
     }
   };
 
@@ -310,6 +314,13 @@ export const RenewalVerificationModule: React.FC<RenewalVerificationModuleProps>
       setQueueItems([]);
     }
   }, [selectedBatchId, filterStatus, operatorFilter, dateFilter]);
+
+  useLiveSync(['renewal-check', 'renewals'], async () => {
+    await loadBatches(undefined, true);
+    if (selectedBatchId) {
+      await loadBatchDetails(selectedBatchId, filterStatus, searchQuery, operatorFilter, dateFilter, true);
+    }
+  });
 
   // Handle Search submit
   const handleSearchSubmit = (e?: React.FormEvent) => {

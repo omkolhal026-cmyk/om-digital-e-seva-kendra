@@ -461,15 +461,30 @@ export function requireAdmin(req: AuthenticatedRequest, res: express.Response, n
 }
 
 async function startServer() {
-  try {
-    await initMySQL();
-  } catch (err: any) {
-    console.error('====================================================');
-    console.error('[FATAL DATABASE ERROR] Application stopped because TiDB connection failed:');
-    console.error(err?.message || err);
-    console.error('====================================================');
-    process.exit(1);
-  }
+  let dbInitCompleted = false;
+  let dbInitError: string | null = null;
+  let dbInitPromise: Promise<void> = Promise.resolve();
+
+  const startDbInitialization = () => {
+    dbInitError = null;
+    dbInitPromise = initMySQL()
+      .then(() => {
+        dbInitCompleted = true;
+        dbInitError = null;
+      })
+      .catch((err: any) => {
+        dbInitCompleted = false;
+        dbInitError = err?.message || String(err);
+        console.error('====================================================');
+        console.error('[DATABASE INIT ERROR] TiDB connection failed:');
+        console.error(dbInitError);
+        console.error('====================================================');
+      });
+    return dbInitPromise;
+  };
+
+  // Start TiDB initialization in parallel so port 3000 binds immediately
+  startDbInitialization();
 
   const app = express();
   const defaultJsonParser = express.json({ limit: '10mb' });
@@ -589,6 +604,14 @@ async function startServer() {
       token = authHeader.substring(7).trim();
     } else if (req.headers['x-auth-token']) {
       token = String(req.headers['x-auth-token']).trim();
+    } else if (
+      fullPath === '/api/events' &&
+      reqMethod === 'GET' &&
+      typeof req.query?.token === 'string' &&
+      req.query.token.trim().length > 0
+    ) {
+      // Exclusively allow ?token=<jwt> on GET /api/events since browser EventSource cannot set custom headers
+      token = req.query.token.trim();
     }
 
     // ISSUE 1 FIX: Unauthenticated requests without a JWT must return HTTP 401
@@ -663,17 +686,243 @@ async function startServer() {
 
   authenticateToken = jwtAuthMiddleware;
 
+  // Ensure TiDB pool is initialized before serving DB-backed /api/* routes (except /api/health)
+  app.use('/api', async (req, res, next) => {
+    if (req.path === '/health') {
+      return next();
+    }
+    if (!dbInitCompleted) {
+      if (dbInitError) {
+        await startDbInitialization();
+      } else {
+        await dbInitPromise;
+      }
+    }
+    if (!isMySQLConnected()) {
+      return res.status(503).json({
+        error: dbInitError || 'Database connection is initializing. Please retry shortly.',
+      });
+    }
+    return next();
+  });
+
   app.use('/api', jwtAuthMiddleware);
+
+  // ============================================================================
+  // REAL-TIME SERVER-SENT EVENTS (SSE) BROADCASTER & NO-STORE CACHE HEADERS
+  // Zero external dependencies: streams live entity-change events to all open clients.
+  // ============================================================================
+  const sseClients = new Set<express.Response>();
+
+  function broadcastDataChange(entity: string, action: string = 'update', meta?: Record<string, any>) {
+    if (sseClients.size === 0) return;
+    const payload = JSON.stringify({
+      entity,
+      action,
+      ts: Date.now(),
+      ...(meta || {}),
+    });
+    const frame = `event: change\ndata: ${payload}\n\n`;
+    for (const client of sseClients) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  // Keep SSE connections alive across Render / reverse proxies (every 25s)
+  const sseHeartbeatInterval = setInterval(() => {
+    if (sseClients.size === 0) return;
+    for (const client of sseClients) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(': ping\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25_000);
+  if (typeof sseHeartbeatInterval.unref === 'function') {
+    sseHeartbeatInterval.unref();
+  }
+
+  function mapApiWriteToEntities(reqPath: string, method: string): { entities: string[]; action: string } | null {
+    const p = (reqPath || '').replace(/\/+$/, '');
+    const m = method.toUpperCase();
+
+    // Exclude auth, read-only lookup, and high-frequency worker polling routes
+    if (
+      p === '/auth/login' ||
+      p === '/auth/logout' ||
+      p === '/verify-mh-live' ||
+      p === '/iwbms/worker/heartbeat' ||
+      p === '/iwbms/jobs/next' ||
+      p.startsWith('/ai/') ||
+      p.startsWith('/ocr')
+    ) {
+      return null;
+    }
+
+    const action =
+      m === 'DELETE' || p.endsWith('/delete') || p.includes('/bulk-delete') || p.endsWith('/clear')
+        ? 'delete'
+        : m === 'POST'
+          ? 'create'
+          : 'update';
+
+    if (p.startsWith('/registrations')) {
+      return {
+        entities: ['registrations', 'income-collections', 'material-distributions', 'whatsapp-group', 'activity-logs'],
+        action,
+      };
+    }
+    if (p.startsWith('/renewals')) {
+      return {
+        entities: ['renewals', 'income-collections', 'material-distributions', 'whatsapp-group', 'activity-logs'],
+        action,
+      };
+    }
+    if (p.startsWith('/claims') || p.startsWith('/claim-schemes') || p.startsWith('/claim-class-years')) {
+      return { entities: ['claims', 'activity-logs'], action };
+    }
+    if (p.startsWith('/old-claims')) {
+      return { entities: ['old-claims', 'activity-logs'], action };
+    }
+    if (
+      p.startsWith('/claim-payments') ||
+      p.startsWith('/adhikari-commissions') ||
+      p.startsWith('/claim-list-payment-status') ||
+      p.startsWith('/approvals') ||
+      p.startsWith('/customer-commission')
+    ) {
+      return { entities: ['claim-payments', 'claims', 'activity-logs'], action };
+    }
+    if (p.startsWith('/material-distributions')) {
+      return { entities: ['material-distributions', 'material-inventory', 'activity-logs'], action };
+    }
+    if (p.startsWith('/material-inventory')) {
+      return { entities: ['material-inventory', 'activity-logs'], action };
+    }
+    if (p.startsWith('/whatsapp-group-trackings')) {
+      return { entities: ['whatsapp-group', 'activity-logs'], action };
+    }
+    if (p.startsWith('/renewal-check')) {
+      return { entities: ['renewal-check', 'renewals', 'activity-logs'], action };
+    }
+    if (p.startsWith('/followups')) {
+      return { entities: ['followups'], action };
+    }
+    if (p.startsWith('/verification-reminders')) {
+      return { entities: ['verification-reminders'], action };
+    }
+    if (p.startsWith('/persons') || p.startsWith('/verification-talukas')) {
+      return { entities: ['persons', 'activity-logs'], action };
+    }
+    if (p.startsWith('/staff-attendance')) {
+      return { entities: ['attendance', 'activity-logs'], action };
+    }
+    if (p.startsWith('/staff-salaries') || p.startsWith('/staff-salary-payments')) {
+      return { entities: ['salaries', 'activity-logs'], action };
+    }
+    if (p.startsWith('/users') || p.startsWith('/sub-agents')) {
+      return { entities: ['users', 'activity-logs'], action };
+    }
+    if (p.startsWith('/settings')) {
+      return { entities: ['settings', 'activity-logs'], action };
+    }
+    if (p.startsWith('/activity-logs')) {
+      return { entities: ['activity-logs'], action };
+    }
+    if (p.startsWith('/income-collections') || p.startsWith('/reports')) {
+      return { entities: ['income-collections'], action };
+    }
+    if (p.startsWith('/iwbms')) {
+      return { entities: ['iwbms', 'registrations', 'renewals', 'claims'], action };
+    }
+    if (p.startsWith('/pdf-editor')) {
+      return { entities: ['pdf-editor'], action };
+    }
+    if (p.startsWith('/restore')) {
+      return { entities: ['*'], action: 'restore' };
+    }
+
+    return null;
+  }
+
+  // Enforce no-store on all dynamic GET /api/* responses and broadcast changes after successful writes
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' && req.path !== '/events') {
+      res.setHeader('Cache-Control', 'no-store');
+    } else if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+      const mapping = mapApiWriteToEntities(req.path, method);
+      if (mapping && mapping.entities.length > 0) {
+        res.on('finish', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            const actorId = (req as any).user?.id ? String((req as any).user.id) : undefined;
+            for (const entity of mapping.entities) {
+              broadcastDataChange(entity, mapping.action, actorId ? { actorId } : undefined);
+            }
+          }
+        });
+      }
+    }
+    next();
+  });
+
+  // Authenticated Server-Sent Events (SSE) stream for real-time cross-client sync
+  app.get('/api/events', (req, res) => {
+    if (!(req as any).user) {
+      return res.status(401).json({
+        error: 'अनधिकृत प्रवेश: वैध ऑथेंटिकेशन टोकन आवश्यक आहे (Unauthorized: Valid JWT token required).',
+        code: 'AUTH_TOKEN_REQUIRED',
+      });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    sseClients.add(res);
+    try {
+      res.write(': connected\n\n');
+      res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
+    } catch {
+      sseClients.delete(res);
+      return;
+    }
+
+    const cleanup = () => {
+      sseClients.delete(res);
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
 
   // Health check & status (Sanitized for Render uptime and public monitoring)
   app.get('/api/health', (_req, res) => {
     const isDbConnected = isMySQLConnected();
-    const statusCode = isDbConnected ? 200 : 503;
+    const initializing = !dbInitCompleted && !dbInitError;
+    const statusCode = isDbConnected || initializing ? 200 : 503;
     res.status(statusCode).json({
-      status: isDbConnected ? 'ok' : 'unhealthy',
+      status: isDbConnected ? 'ok' : initializing ? 'initializing' : 'unhealthy',
       app: 'OM DIGITAL E-SEVA KENDRA',
       database: {
         connected: isDbConnected,
+        initializing,
       },
     });
   });
@@ -7520,6 +7769,15 @@ async function startServer() {
   });
 
   process.on('SIGTERM', () => {
+    clearInterval(sseHeartbeatInterval);
+    for (const client of sseClients) {
+      try {
+        client.end();
+      } catch {
+        // ignore close errors
+      }
+    }
+    sseClients.clear();
     server.close(() => process.exit(0));
   });
 

@@ -50,6 +50,7 @@ import {
   dispatchDashboardDataChanged,
 } from '../utils/dailyIncome';
 import { FromSourceFilterSelect } from './FromSourceFilterSelect';
+import { useLiveSync } from '../hooks/useLiveSync';
 
 interface ReportsModuleProps {
   registrations: WorkerRegistration[];
@@ -94,8 +95,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     return headers;
   }, [currentUser]);
 
-  const fetchIncomeCollections = React.useCallback(async () => {
-    setLoadingIncome(true);
+  const fetchIncomeCollections = React.useCallback(async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoadingIncome(true);
     try {
       const res = await fetch('/api/income-collections', {
         headers: getReportAuthHeaders(),
@@ -106,9 +108,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         setIncomeCollections(Array.isArray(data) ? data : []);
       }
     } catch (err) {
-      console.error('Failed to fetch income collections:', err);
+      if (!isSilent) console.error('Failed to fetch income collections:', err);
     } finally {
-      setLoadingIncome(false);
+      if (!isSilent) setLoadingIncome(false);
     }
   }, [getReportAuthHeaders]);
 
@@ -237,8 +239,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     return headers;
   };
 
-  const fetchStaffAttendance = async () => {
-    setLoadingAttendance(true);
+  const fetchStaffAttendance = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoadingAttendance(true);
     try {
       const headers = getAuthHeaders();
       let url = '/api/staff-attendance?';
@@ -254,14 +257,15 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         setStaffAttendanceList(Array.isArray(data) ? data : []);
       }
     } catch (err) {
-      console.error('Failed to fetch attendance:', err);
+      if (!isSilent) console.error('Failed to fetch attendance:', err);
     } finally {
-      setLoadingAttendance(false);
+      if (!isSilent) setLoadingAttendance(false);
     }
   };
 
-  const fetchStaffSalaries = async () => {
-    setLoadingSalaries(true);
+  const fetchStaffSalaries = async (silent?: boolean | unknown) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoadingSalaries(true);
     try {
       const headers = getAuthHeaders();
       let url = `/api/staff-salaries?monthYear=${salaryMonthFilter}`;
@@ -274,9 +278,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         setStaffSalariesList(Array.isArray(data) ? data : []);
       }
     } catch (err) {
-      console.error('Failed to fetch staff salaries:', err);
+      if (!isSilent) console.error('Failed to fetch staff salaries:', err);
     } finally {
-      setLoadingSalaries(false);
+      if (!isSilent) setLoadingSalaries(false);
     }
   };
 
@@ -287,6 +291,21 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       fetchStaffSalaries();
     }
   }, [activeReportTab, attendanceDateFilter, attendanceUserFilter, salaryMonthFilter, salaryUserFilter]);
+
+  useLiveSync(
+    ['registrations', 'renewals', 'claims', 'income-collections'],
+    () => fetchIncomeCollections(true)
+  );
+  useLiveSync(['attendance'], () => {
+    if (activeReportTab === 'staff-attendance') {
+      return fetchStaffAttendance(true);
+    }
+  });
+  useLiveSync(['salaries', 'attendance'], () => {
+    if (activeReportTab === 'staff-salaries') {
+      return fetchStaffSalaries(true);
+    }
+  });
 
   const handleSaveAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
